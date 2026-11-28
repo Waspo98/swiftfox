@@ -2369,7 +2369,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         closeTabInternal(tabId, allowDeletingPinned = true)
     }
 
-    private fun closeTabInternal(tabId: String, allowDeletingPinned: Boolean) {
+    private fun closeTabInternal(
+        tabId: String,
+        allowDeletingPinned: Boolean,
+        showClosedSnackbar: Boolean = true,
+        explicitPreferredTabId: String? = null,
+        allowCrossModePreferred: Boolean = false
+    ) {
         val state = _uiState.value
         val closing = state.tabs.firstOrNull { it.id == tabId } ?: return
         if (!allowDeletingPinned && !closing.isPrivate && (closing.isPinned || closing.isBoundWorkspaceTab)) {
@@ -2458,9 +2464,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 remainingTabs = remaining,
                 activeSpaceId = fallbackSpaceId,
                 isPrivateView = closing.isPrivate,
-                preferredTabId = if (closing.isPopupWindow) closing.parentTabId else null
+                preferredTabId = explicitPreferredTabId ?: closing.parentTabId,
+                allowCrossModePreferred = allowCrossModePreferred
             )
         }
+        val nextTab = nextActiveId?.let { id -> remaining.firstOrNull { it.id == id } }
 
         if (state.permissionPrompt?.tabId == tabId || state.activeTabId == tabId) {
             state.permissionPrompt?.let(::denyPromptSilently)
@@ -2468,20 +2476,42 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         val prevRecentlyClosedIcon = _uiState.value.recentlyClosedTab?.customIcon
         val prevAutoClearedIcons = _uiState.value.recentlyAutoClearedTabs?.allCustomIcons.orEmpty()
-        val showClosedSnackbar = !closing.isPrivate && !closing.isStartPage
+        val shouldShowClosedSnackbar = showClosedSnackbar && !closing.isPrivate && !closing.isStartPage
         _uiState.update { current ->
             val wasActive = current.activeTabId == tabId
+            val nextIsPrivateView = if (wasActive && nextTab != null) {
+                nextTab.isPrivate
+            } else {
+                current.isPrivateView
+            }
+            val nextActiveSpaceId = if (
+                wasActive &&
+                nextTab != null &&
+                !nextTab.isPrivate &&
+                nextTab.spaceId != WorkspaceTabResolver.ESSENTIAL_GLOBAL_SPACE_ID &&
+                current.spaces.any { it.id == nextTab.spaceId } &&
+                (
+                    !nextTab.isEssentialTab ||
+                        current.essentialsForSpace(current.activeSpaceId).none { it.id == nextTab.essentialId }
+                    )
+            ) {
+                nextTab.spaceId
+            } else {
+                current.activeSpaceId
+            }
             current.copy(
                 tabs = remaining,
                 activeTabId = nextActiveId,
+                isPrivateView = nextIsPrivateView,
+                activeSpaceId = nextActiveSpaceId,
                 pwaCandidatesByTab = current.pwaCandidatesByTab - tabId,
                 privateSiteOverrides = if (clearAllPrivateState) emptyMap() else current.privateSiteOverrides,
                 privateZappedRules = if (clearAllPrivateState) emptyMap() else current.privateZappedRules,
-                recentlyClosedTab = if (showClosedSnackbar) closing else null,
+                recentlyClosedTab = if (shouldShowClosedSnackbar) closing else null,
                 recentlyResetSiteOverride = null,
                 recentlyAutoClearedTabs = null,
-                snackbarMessage = if (showClosedSnackbar) "Closed ${closing.displayTitle}" else null,
-                snackbarId = if (showClosedSnackbar) snackbarCounter.incrementAndGet() else current.snackbarId,
+                snackbarMessage = if (shouldShowClosedSnackbar) "Closed ${closing.displayTitle}" else null,
+                snackbarId = if (shouldShowClosedSnackbar) snackbarCounter.incrementAndGet() else current.snackbarId,
                 zapper = if (wasActive) ZapperUiState() else current.zapper,
                 readerArticle = if (wasActive) null else current.readerArticle,
                 isReaderLoading = if (wasActive) false else current.isReaderLoading,
@@ -2494,7 +2524,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         // Clean up after _uiState has dropped the closing tab (and any superseded recentlyClosedTab)
         cleanupUnusedCustomImage(prevRecentlyClosedIcon)
         prevAutoClearedIcons.forEach(::cleanupUnusedCustomImage)
-        if (!closing.isPrivate && !showClosedSnackbar) {
+        if (!closing.isPrivate && !shouldShowClosedSnackbar) {
             cleanupUnusedCustomImage(closing.customIcon)
         }
 
@@ -3700,7 +3730,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             pinnedUrl = if (pinned) (target.pinnedUrl?.takeIf { it.isNotBlank() } ?: target.url) else null,
             customTitle = if (pinned) baselineTitle else if (target.title.isNotBlank()) null else target.customTitle,
             folderId = null,
-            sortOrder = nextSortOrder
+            sortOrder = nextSortOrder,
+            parentTabId = if (pinned) null else target.parentTabId
         )
         _uiState.update { state ->
             val otherTabs = state.tabs.filterNot { it.id == tabId }
@@ -4514,13 +4545,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun goBack(): Boolean {
-        val active = _uiState.value.activeTab ?: return false
-        val session = pool.getExisting(active.id) ?: return false
-        if (session.canGoBack()) {
+        val state = _uiState.value
+        val active = state.activeTab ?: return false
+        val session = pool.getExisting(active.id)
+        if (session != null && session.canGoBack()) {
             session.goBack()
             return true
         }
-        return false
+        val backCloseTarget = WorkspaceTabResolver.resolveBackCloseTargetTab(state) ?: return false
+        closeTabInternal(
+            tabId = active.id,
+            allowDeletingPinned = false,
+            showClosedSnackbar = false,
+            explicitPreferredTabId = backCloseTarget.id,
+            allowCrossModePreferred = true
+        )
+        return true
     }
 
     fun goForward() {
@@ -5729,8 +5769,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             mutateSiteOverride(prompt.host) { it.copy(httpsOnlyBypass = true) }
             navigateActiveTab(prompt.originalHttpUrl)
         } else {
-            val active = _uiState.value.activeTab
-            if (active != null && active.canGoBack) {
+            val snapshot = _uiState.value
+            val active = snapshot.activeTab
+            if (active != null && snapshot.canActiveTabGoBack) {
                 goBack()
             } else if (active != null) {
                 navigateActiveTab(OmniboxEngine.NEW_TAB_URL)

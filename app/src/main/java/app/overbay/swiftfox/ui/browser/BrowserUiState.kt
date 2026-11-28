@@ -30,6 +30,7 @@ import app.overbay.swiftfox.features.webapps.PageInstallCandidate
 import app.overbay.swiftfox.features.zapper.ZapperUiState
 import app.overbay.swiftfox.ui.tabs.AutoClearedTabsSnapshot
 import app.overbay.swiftfox.ui.tabs.PendingPinCloseTarget
+import app.overbay.swiftfox.ui.tabs.WorkspaceTabResolver
 
 enum class BrowserOverlay {
     NONE,
@@ -182,6 +183,12 @@ data class BrowserUiState(
         get() = tabs.firstOrNull { it.id == activeTabId && !it.isUnloaded }
             ?: visibleRegularTabs.firstOrNull()
             ?: visibleTabs.firstOrNull { !it.isUnloaded }
+
+    val canActiveTabGoBack: Boolean
+        get() {
+            val tab = activeTab ?: return false
+            return tab.canGoBack || WorkspaceTabResolver.resolveBackCloseTargetTab(this) != null
+        }
 
     val visibleTabs: List<BrowserTabUi>
         get() = if (isPrivateView) {

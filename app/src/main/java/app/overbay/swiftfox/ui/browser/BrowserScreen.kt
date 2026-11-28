@@ -252,7 +252,7 @@ fun BrowserScreen(
         state.activeOverlay != BrowserOverlay.NONE ||
         state.isFoldedSidebarOpen ||
         state.findInPage.visible ||
-        (state.activeTab?.canGoBack == true)
+        state.canActiveTabGoBack
 
     BackHandler(enabled = shouldHandleBack) {
         // Match visual Z-order: top-most visible overlay/sheet closes before drawer/WebView underneath
@@ -1176,12 +1176,21 @@ fun BrowserScreen(
                 onDismiss = { viewModel.dismissContextMenu() },
                 onOpenInNewTab = {
                     viewModel.dismissContextMenu()
-                    viewModel.createTab(url = hit.url, selectImmediately = false)
+                    viewModel.createTab(
+                        url = hit.url,
+                        selectImmediately = false,
+                        parentTabId = state.activeTab?.id
+                    )
                     viewModel.showSnackbar("Opened in new tab")
                 },
                 onOpenInPrivateTab = {
                     viewModel.dismissContextMenu()
-                    viewModel.createTab(url = hit.url, isPrivate = true, selectImmediately = true)
+                    viewModel.createTab(
+                        url = hit.url,
+                        isPrivate = true,
+                        selectImmediately = true,
+                        parentTabId = state.activeTab?.id
+                    )
                 },
                 onCopyCleanLink = {
                     viewModel.dismissContextMenu()
@@ -2237,7 +2246,7 @@ private fun FullOmniboxToolbar(
                 if (showInlineNav) {
                     IconButton(
                         onClick = onGoBack,
-                        enabled = activeTab?.canGoBack == true,
+                        enabled = state.canActiveTabGoBack,
                         modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
@@ -2709,7 +2718,7 @@ private fun ErgonomicSideRail(
             ) {
                 IconButton(
                     onClick = onGoBack,
-                    enabled = activeTab?.canGoBack == true,
+                    enabled = state.canActiveTabGoBack,
                     modifier = Modifier.size(48.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")

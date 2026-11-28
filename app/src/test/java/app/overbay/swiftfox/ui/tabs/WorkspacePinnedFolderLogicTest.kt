@@ -150,7 +150,8 @@ class WorkspacePinnedFolderLogicTest {
             id = "tab_active",
             spaceId = "space_personal",
             title = "Active",
-            url = "https://active.test"
+            url = "https://active.test",
+            parentTabId = "tab_parent"
         )
         val backgroundPinned = BrowserTabUi(
             id = "pin_bg",
@@ -179,12 +180,13 @@ class WorkspacePinnedFolderLogicTest {
         assertEquals("space_work", bgMove.movedTab.spaceId)
         assertNull(bgMove.movedTab.folderId)
 
-        // Moving active tab follows to destination Space
+        // Moving active tab follows to destination Space and clears stale parentTabId
         val activeMove = WorkspacePinnedFolderLogic.applyMoveTabToSpace(state, activeTab.id, "space_work")!!
         assertTrue(activeMove.followedToTargetSpace)
         assertEquals("space_work", activeMove.nextActiveSpaceId)
         assertEquals("tab_active", activeMove.nextActiveTabId)
         assertEquals("space_work", activeMove.movedTab.spaceId)
+        assertNull(activeMove.movedTab.parentTabId)
     }
 
     @Test

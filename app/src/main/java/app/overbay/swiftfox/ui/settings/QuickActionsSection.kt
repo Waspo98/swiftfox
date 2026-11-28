@@ -402,7 +402,7 @@ fun QuickActionsSection(
                     QuickIconAction(
                         label = "Back",
                         icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        enabled = activeTab?.canGoBack == true,
+                        enabled = state.canActiveTabGoBack,
                         onClick = onGoBack,
                         modifier = if (isWebPage) Modifier.weight(1f) else Modifier
                     )

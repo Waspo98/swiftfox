@@ -764,4 +764,376 @@ class WorkspaceTabResolverTest {
         assertTrue(mergedById.containsKey("tab_regular"))
         assertFalse(mergedById.containsKey("pin_removed"))
     }
+
+    @Test
+    fun resolveBackCloseTargetTab_returnsParentTabWhenLoaded() {
+        val parent = BrowserTabUi(
+            id = "tab_a",
+            spaceId = "space_personal",
+            title = "Tab A",
+            url = "https://example.com"
+        )
+        val child = BrowserTabUi(
+            id = "tab_b",
+            spaceId = "space_personal",
+            title = "Tab B",
+            url = "https://example.com/article",
+            parentTabId = parent.id,
+            canGoBack = false
+        )
+        val state = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(parent, child),
+            activeTabId = child.id
+        )
+
+        assertEquals(parent, WorkspaceTabResolver.resolveBackCloseTargetTab(state))
+        assertTrue(state.canActiveTabGoBack)
+    }
+
+    @Test
+    fun resolveBackCloseTargetTab_returnsLoadedEssentialParentTab() {
+        val essentialParent = BrowserTabUi(
+            id = "tab_ess_a",
+            spaceId = WorkspaceTabResolver.ESSENTIAL_GLOBAL_SPACE_ID,
+            title = "Gmail",
+            url = "https://mail.google.com",
+            essentialId = "ess_gmail"
+        )
+        val child = BrowserTabUi(
+            id = "tab_b",
+            spaceId = "space_personal",
+            title = "Message Link",
+            url = "https://example.com/doc",
+            parentTabId = essentialParent.id,
+            canGoBack = false
+        )
+        val state = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(essentialParent, child),
+            activeTabId = child.id
+        )
+
+        assertEquals(essentialParent, WorkspaceTabResolver.resolveBackCloseTargetTab(state))
+        assertTrue(state.canActiveTabGoBack)
+    }
+
+    @Test
+    fun resolveBackCloseTargetTab_handlesPrivateChildOpenedFromNormalParent() {
+        val normalParent = BrowserTabUi(
+            id = "tab_a",
+            spaceId = "space_personal",
+            title = "Tab A",
+            url = "https://example.com",
+            isPrivate = false
+        )
+        val privateChild = BrowserTabUi(
+            id = "tab_priv_b",
+            spaceId = "space_personal",
+            title = "Private Link",
+            url = "https://example.org",
+            isPrivate = true,
+            parentTabId = normalParent.id,
+            canGoBack = false
+        )
+        val otherPrivate = BrowserTabUi(
+            id = "tab_priv_other",
+            spaceId = "space_personal",
+            title = "Other Private",
+            url = "https://private.example",
+            isPrivate = true,
+            lastAccessedAt = 500L
+        )
+
+        // When normal Tab A is still loaded, return directly to Tab A.
+        val withParentState = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            isPrivateView = true,
+            tabs = listOf(normalParent, otherPrivate, privateChild),
+            activeTabId = privateChild.id
+        )
+        assertEquals(normalParent, WorkspaceTabResolver.resolveBackCloseTargetTab(withParentState))
+        assertTrue(withParentState.canActiveTabGoBack)
+
+        // When Tab A was closed/unloaded and another private tab exists, return to the MRU private tab.
+        val unloadedParent = normalParent.copy(isUnloaded = true)
+        val fallbackPrivateState = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            isPrivateView = true,
+            tabs = listOf(unloadedParent, otherPrivate, privateChild),
+            activeTabId = privateChild.id
+        )
+        assertEquals(otherPrivate, WorkspaceTabResolver.resolveBackCloseTargetTab(fallbackPrivateState))
+        assertTrue(fallbackPrivateState.canActiveTabGoBack)
+
+        // When Tab A is gone and no other private tab exists, return null so Back exits browser.
+        val lastPrivateState = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            isPrivateView = true,
+            tabs = listOf(privateChild),
+            activeTabId = privateChild.id
+        )
+        assertNull(WorkspaceTabResolver.resolveBackCloseTargetTab(lastPrivateState))
+        assertFalse(lastPrivateState.canActiveTabGoBack)
+    }
+
+    @Test
+    fun resolveBackCloseTargetTab_fallsBackToMruLoadedTabInSameSpaceWhenParentClosed() {
+        val unloadedOther = BrowserTabUi(
+            id = "tab_unloaded",
+            spaceId = "space_personal",
+            title = "Sleeping Pin",
+            url = "https://pin.example",
+            isPinned = true,
+            isUnloaded = true,
+            lastAccessedAt = 999L
+        )
+        val otherSpaceTab = BrowserTabUi(
+            id = "tab_work",
+            spaceId = "space_work",
+            title = "Work Tab",
+            url = "https://work.example",
+            lastAccessedAt = 900L
+        )
+        val olderSameSpace = BrowserTabUi(
+            id = "tab_older",
+            spaceId = "space_personal",
+            title = "Older",
+            url = "https://older.example",
+            lastAccessedAt = 100L
+        )
+        val mruSameSpace = BrowserTabUi(
+            id = "tab_mru",
+            spaceId = "space_personal",
+            title = "MRU",
+            url = "https://mru.example",
+            lastAccessedAt = 400L
+        )
+        val child = BrowserTabUi(
+            id = "tab_b",
+            spaceId = "space_personal",
+            title = "Child",
+            url = "https://child.example",
+            parentTabId = "missing_parent",
+            canGoBack = false,
+            lastAccessedAt = 500L
+        )
+        val state = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(unloadedOther, otherSpaceTab, olderSameSpace, mruSameSpace, child),
+            activeTabId = child.id
+        )
+
+        assertEquals(mruSameSpace, WorkspaceTabResolver.resolveBackCloseTargetTab(state))
+        assertTrue(state.canActiveTabGoBack)
+    }
+
+    @Test
+    fun resolveBackCloseTargetTab_returnsNullWhenChildIsLastLoadedTabInSpace() {
+        val otherSpaceTab = BrowserTabUi(
+            id = "tab_work",
+            spaceId = "space_work",
+            title = "Work Tab",
+            url = "https://work.example"
+        )
+        val child = BrowserTabUi(
+            id = "tab_b",
+            spaceId = "space_personal",
+            title = "Child",
+            url = "https://child.example",
+            parentTabId = "closed_parent",
+            canGoBack = false
+        )
+        val state = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(otherSpaceTab, child),
+            activeTabId = child.id
+        )
+
+        assertNull(WorkspaceTabResolver.resolveBackCloseTargetTab(state))
+        assertFalse(state.canActiveTabGoBack)
+    }
+
+    @Test
+    fun resolveBackCloseTargetTab_ignoresStandaloneAndPinnedOrBoundTabs() {
+        val other = BrowserTabUi(
+            id = "tab_a",
+            spaceId = "space_personal",
+            title = "Tab A",
+            url = "https://a.example"
+        )
+        val standalone = BrowserTabUi(
+            id = "tab_standalone",
+            spaceId = "space_personal",
+            title = "Standalone",
+            url = "https://b.example",
+            parentTabId = null,
+            canGoBack = false
+        )
+        val pinnedChild = standalone.copy(
+            id = "tab_pinned",
+            parentTabId = other.id,
+            isPinned = true
+        )
+        val boundChild = standalone.copy(
+            id = "tab_bound",
+            parentTabId = other.id,
+            zenPinnedId = "zen_1"
+        )
+
+        val standaloneState = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(other, standalone),
+            activeTabId = standalone.id
+        )
+        assertNull(WorkspaceTabResolver.resolveBackCloseTargetTab(standaloneState))
+        assertFalse(standaloneState.canActiveTabGoBack)
+
+        val pinnedState = standaloneState.copy(
+            tabs = listOf(other, pinnedChild),
+            activeTabId = pinnedChild.id
+        )
+        assertNull(WorkspaceTabResolver.resolveBackCloseTargetTab(pinnedState))
+        assertFalse(pinnedState.canActiveTabGoBack)
+
+        val boundState = standaloneState.copy(
+            tabs = listOf(other, boundChild),
+            activeTabId = boundChild.id
+        )
+        assertNull(WorkspaceTabResolver.resolveBackCloseTargetTab(boundState))
+        assertFalse(boundState.canActiveTabGoBack)
+    }
+
+    @Test
+    fun resolveFallbackTabId_respectsAllowCrossModePreferredFlag() {
+        val normalParent = BrowserTabUi(
+            id = "tab_a",
+            spaceId = "space_personal",
+            title = "Tab A",
+            url = "https://a.example",
+            isPrivate = false
+        )
+        val otherPrivate = BrowserTabUi(
+            id = "tab_priv",
+            spaceId = "space_personal",
+            title = "Private",
+            url = "https://priv.example",
+            isPrivate = true,
+            lastAccessedAt = 200L
+        )
+
+        assertEquals(
+            otherPrivate.id,
+            WorkspaceTabResolver.resolveFallbackTabId(
+                remainingTabs = listOf(normalParent, otherPrivate),
+                activeSpaceId = "space_personal",
+                isPrivateView = true,
+                preferredTabId = normalParent.id
+            )
+        )
+        assertEquals(
+            normalParent.id,
+            WorkspaceTabResolver.resolveFallbackTabId(
+                remainingTabs = listOf(normalParent, otherPrivate),
+                activeSpaceId = "space_personal",
+                isPrivateView = true,
+                preferredTabId = normalParent.id,
+                allowCrossModePreferred = true
+            )
+        )
+    }
+
+    @Test
+    fun resolveBackCloseTargetTab_ignoresNormalParentMovedToAnotherSpace() {
+        val parentMovedToWork = BrowserTabUi(
+            id = "tab_parent_work",
+            spaceId = "space_work",
+            title = "Moved Parent",
+            url = "https://work.example",
+            lastAccessedAt = 900L
+        )
+        val otherPersonal = BrowserTabUi(
+            id = "tab_other_personal",
+            spaceId = "space_personal",
+            title = "Personal Tab",
+            url = "https://personal.example",
+            lastAccessedAt = 200L
+        )
+        val childInPersonal = BrowserTabUi(
+            id = "tab_child_personal",
+            spaceId = "space_personal",
+            title = "Child",
+            url = "https://child.example",
+            parentTabId = parentMovedToWork.id,
+            canGoBack = false,
+            lastAccessedAt = 500L
+        )
+
+        val stateWithPersonalSibling = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(parentMovedToWork, otherPersonal, childInPersonal),
+            activeTabId = childInPersonal.id
+        )
+        assertEquals(otherPersonal, WorkspaceTabResolver.resolveBackCloseTargetTab(stateWithPersonalSibling))
+        assertTrue(stateWithPersonalSibling.canActiveTabGoBack)
+
+        val stateWithoutPersonalSibling = stateWithPersonalSibling.copy(
+            tabs = listOf(parentMovedToWork, childInPersonal)
+        )
+        assertNull(WorkspaceTabResolver.resolveBackCloseTargetTab(stateWithoutPersonalSibling))
+        assertFalse(stateWithoutPersonalSibling.canActiveTabGoBack)
+    }
+
+    @Test
+    fun resolveFallbackTabId_ignoresNormalPreferredTabInDifferentSpace() {
+        val parentInWork = BrowserTabUi(
+            id = "tab_parent_work",
+            spaceId = "space_work",
+            title = "Work Parent",
+            url = "https://work.example",
+            lastAccessedAt = 900L
+        )
+        val otherPersonal = BrowserTabUi(
+            id = "tab_other_personal",
+            spaceId = "space_personal",
+            title = "Personal",
+            url = "https://personal.example",
+            lastAccessedAt = 200L
+        )
+        val globalEssential = BrowserTabUi(
+            id = "tab_ess_global",
+            spaceId = WorkspaceTabResolver.ESSENTIAL_GLOBAL_SPACE_ID,
+            title = "Gmail",
+            url = "https://mail.google.com",
+            essentialId = "ess_gmail"
+        )
+
+        assertEquals(
+            otherPersonal.id,
+            WorkspaceTabResolver.resolveFallbackTabId(
+                remainingTabs = listOf(parentInWork, otherPersonal),
+                activeSpaceId = "space_personal",
+                isPrivateView = false,
+                preferredTabId = parentInWork.id
+            )
+        )
+        assertEquals(
+            globalEssential.id,
+            WorkspaceTabResolver.resolveFallbackTabId(
+                remainingTabs = listOf(globalEssential, otherPersonal),
+                activeSpaceId = "space_personal",
+                isPrivateView = false,
+                preferredTabId = globalEssential.id
+            )
+        )
+    }
 }

@@ -555,7 +555,8 @@ object WorkspacePinnedFolderLogic {
         val movedTab = target.copy(
             spaceId = targetSpaceId,
             folderId = null,
-            sortOrder = destSortOrder
+            sortOrder = destSortOrder,
+            parentTabId = null
         )
         val withoutTarget = state.tabs.filterNot { it.id == tabId }
         val reorderedTabs = if (target.isPinned) {
@@ -615,7 +616,8 @@ object WorkspacePinnedFolderLogic {
                 pinnedUrl = item.url,
                 customTitle = item.title,
                 customIcon = item.customIcon,
-                sortOrder = destSortOrder
+                sortOrder = destSortOrder,
+                parentTabId = null
             )
         } else {
             BrowserTabUi(

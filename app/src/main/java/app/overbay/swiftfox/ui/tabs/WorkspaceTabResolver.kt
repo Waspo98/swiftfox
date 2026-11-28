@@ -134,19 +134,30 @@ object WorkspaceTabResolver {
 
     /**
      * Picks the best fallback active tab after closing or unloading one or more tabs.
-     * When [preferredTabId] is provided (e.g., closing an OAuth popup whose parent tab is still
-     * loaded in the same browsing mode), returns directly to that parent tab.
+     * When [preferredTabId] is provided (e.g., closing a child/popup tab whose parent tab is still
+     * loaded), returns directly to that parent tab.
      * Returns null when the active Space has no remaining loaded tab (caller should open a Start Page).
      */
     fun resolveFallbackTabId(
         remainingTabs: List<BrowserTabUi>,
         activeSpaceId: String,
         isPrivateView: Boolean,
-        preferredTabId: String? = null
+        preferredTabId: String? = null,
+        allowCrossModePreferred: Boolean = false
     ): String? {
         if (!preferredTabId.isNullOrBlank()) {
-            val preferred = remainingTabs.firstOrNull {
-                it.id == preferredTabId && !it.isUnloaded && it.isPrivate == isPrivateView
+            val preferred = remainingTabs.firstOrNull { tab ->
+                tab.id == preferredTabId &&
+                    !tab.isUnloaded &&
+                    (allowCrossModePreferred || tab.isPrivate == isPrivateView) &&
+                    (
+                        isPrivateView || (
+                            !tab.isPrivate && (
+                                (tab.isEssentialTab && (tab.spaceId == ESSENTIAL_GLOBAL_SPACE_ID || tab.spaceId == activeSpaceId)) ||
+                                    (!tab.isEssentialTab && tab.spaceId == activeSpaceId)
+                                )
+                            )
+                        )
             }
             if (preferred != null) return preferred.id
         }
@@ -160,6 +171,62 @@ object WorkspaceTabResolver {
             .filter { !it.isPrivate && !it.isUnloaded && !it.isEssentialTab && it.spaceId == activeSpaceId }
             .maxByOrNull { it.lastAccessedAt }
             ?.id
+    }
+
+    /**
+     * Resolves the tab to return to if pressing Back at the start of the active child tab's
+     * history should close that tab. Returns null when the active tab is not an eligible child
+     * tab or when no other loaded tab remains to return to (so system Back exits the browser).
+     */
+    fun resolveBackCloseTargetTab(state: BrowserUiState): BrowserTabUi? {
+        val active = state.activeTab ?: return null
+        val parentId = active.parentTabId
+        if (parentId.isNullOrBlank() || active.isPinned || active.isBoundWorkspaceTab) {
+            return null
+        }
+
+        val activeScopeSpaceId = if (active.isEssentialTab || active.spaceId == ESSENTIAL_GLOBAL_SPACE_ID) {
+            state.activeSpaceId
+        } else {
+            active.spaceId
+        }
+
+        // 1. Prefer the parent tab if it is still open, loaded, and valid to return to
+        //    (private children may return to a normal parent across modes; normal children
+        //    only return to a normal parent in the same Space or an Essential tab in scope).
+        for (tab in state.tabs) {
+            if (tab.id == parentId && tab.id != active.id && !tab.isUnloaded) {
+                val parentEligible = if (active.isPrivate) {
+                    true
+                } else {
+                    !tab.isPrivate && (
+                        (tab.isEssentialTab && (
+                            tab.spaceId == ESSENTIAL_GLOBAL_SPACE_ID ||
+                                tab.spaceId == activeScopeSpaceId ||
+                                (tab.essentialId != null && state.essentialsForSpace(activeScopeSpaceId).any { it.id == tab.essentialId })
+                            )) ||
+                            (!tab.isEssentialTab && tab.spaceId == activeScopeSpaceId)
+                        )
+                }
+                if (parentEligible) return tab
+            }
+        }
+
+        // 2. Parent was closed or unloaded: fall back to the most recently used loaded tab
+        //    in the same browsing scope, if any exists.
+        var bestFallback: BrowserTabUi? = null
+        for (tab in state.tabs) {
+            if (tab.id == active.id || tab.isUnloaded) continue
+            val eligible = if (active.isPrivate) {
+                tab.isPrivate
+            } else {
+                !tab.isPrivate && !tab.isEssentialTab && tab.spaceId == activeScopeSpaceId
+            }
+            if (eligible && (bestFallback == null || tab.lastAccessedAt > bestFallback.lastAccessedAt)) {
+                bestFallback = tab
+            }
+        }
+        return bestFallback
     }
 
     fun collectLoadedEssentialsAndPinsInScope(state: BrowserUiState): List<BrowserTabUi> {

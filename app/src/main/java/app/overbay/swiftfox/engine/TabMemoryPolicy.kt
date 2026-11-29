@@ -95,6 +95,12 @@ object TabMemoryPolicy {
         )
     }
 
+    fun shouldKeepRendererImportant(
+        isBackgrounded: Boolean,
+        allowBackgroundPlayback: Boolean,
+        isMediaPlaying: Boolean
+    ): Boolean = !isBackgrounded || (allowBackgroundPlayback && isMediaPlaying)
+
     fun selectEvictionVictim(
         candidates: Collection<WarmSessionMeta>,
         activeTabId: String?

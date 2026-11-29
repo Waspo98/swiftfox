@@ -23,6 +23,7 @@ internal class TabStateFiles(
     private val stateDir: File,
     private val thumbnailDir: File
 ) {
+    private val ioLock = Any()
     private val knownStateKeys: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private val pendingDeletesBeforeWarm = HashSet<String>()
     private var clearedBeforeWarm: Boolean = false
@@ -175,7 +176,7 @@ internal class TabStateFiles(
         }
     }
 
-    fun pruneOrphans(liveNormalTabIds: Set<String>) {
+    fun pruneOrphans(liveNormalTabIds: Set<String>) = synchronized(ioLock) {
         val liveKeys = liveNormalTabIds.mapTo(HashSet(liveNormalTabIds.size * 2)) { sanitizeKey(it) }
         runCatching {
             stateDir.listFiles()?.forEach { file ->
@@ -220,27 +221,29 @@ internal class TabStateFiles(
     private fun thumbnailFileForKey(key: String): File = File(thumbnailDir, "$key$THUMB_EXT")
 
     private fun writeAtomicBytes(target: File, writer: (FileOutputStream) -> Unit): Boolean =
-        runCatching {
-            val parent = target.parentFile ?: return@runCatching false
-            if (!parent.exists()) parent.mkdirs()
-            val tmp = File.createTempFile("${target.name}.", ".tmp", parent)
-            try {
-                FileOutputStream(tmp).use { out ->
-                    writer(out)
-                    out.fd.sync()
+        synchronized(ioLock) {
+            runCatching {
+                val parent = target.parentFile ?: return@runCatching false
+                if (!parent.exists()) parent.mkdirs()
+                val tmp = File.createTempFile("${target.name}.", ".tmp", parent)
+                try {
+                    FileOutputStream(tmp).use { out ->
+                        writer(out)
+                        out.fd.sync()
+                    }
+                    if (target.exists() && !tmp.renameTo(target)) {
+                        target.delete()
+                        tmp.renameTo(target)
+                    } else if (!target.exists()) {
+                        tmp.renameTo(target)
+                    } else {
+                        true
+                    }
+                } finally {
+                    if (tmp.exists()) tmp.delete()
                 }
-                if (target.exists() && !tmp.renameTo(target)) {
-                    target.delete()
-                    tmp.renameTo(target)
-                } else if (!target.exists()) {
-                    tmp.renameTo(target)
-                } else {
-                    true
-                }
-            } finally {
-                if (tmp.exists()) tmp.delete()
-            }
-        }.getOrDefault(false)
+            }.getOrDefault(false)
+        }
 
     companion object {
         const val MAX_UNCOMPRESSED_STATE_BYTES = 2 * 1024 * 1024
@@ -340,8 +343,6 @@ class TabStateDiskStore(context: Context) {
     }
 
     fun deleteState(tabId: String) = files.deleteState(tabId)
-
-    fun deleteThumbnail(tabId: String) = files.deleteThumbnail(tabId)
 
     fun deleteAllForTab(tabId: String) = files.deleteAllForTab(tabId)
 

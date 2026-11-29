@@ -191,4 +191,78 @@ class TabMemoryPolicyAndPoolTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun shouldKeepRendererImportantTracksForegroundAndBackgroundMediaTransitions() {
+        // Active foreground tab is always important regardless of media state
+        assertTrue(
+            TabMemoryPolicy.shouldKeepRendererImportant(
+                isBackgrounded = false,
+                allowBackgroundPlayback = false,
+                isMediaPlaying = false
+            )
+        )
+        // Background tab playing media with background playback enabled stays important
+        assertTrue(
+            TabMemoryPolicy.shouldKeepRendererImportant(
+                isBackgrounded = true,
+                allowBackgroundPlayback = true,
+                isMediaPlaying = true
+            )
+        )
+        // Background tab demotes when media stops playing
+        assertFalse(
+            TabMemoryPolicy.shouldKeepRendererImportant(
+                isBackgrounded = true,
+                allowBackgroundPlayback = true,
+                isMediaPlaying = false
+            )
+        )
+        // Background tab demotes when background playback setting is turned off
+        assertFalse(
+            TabMemoryPolicy.shouldKeepRendererImportant(
+                isBackgrounded = true,
+                allowBackgroundPlayback = false,
+                isMediaPlaying = true
+            )
+        )
+    }
+
+    @Test
+    fun tabStateFilesConcurrentWriteAndPruneNeverCorruptsLiveTabState() {
+        val root = Files.createTempDirectory("sf_tab_state_race_test").toFile()
+        try {
+            val store = TabStateFiles(File(root, "states"), File(root, "thumbs"))
+            val liveIds = setOf("tab-live-1", "tab-live-2")
+            val payload = ByteArray(16 * 1024) { (it % 97).toByte() }
+            val failures = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+
+            val writer = Thread {
+                runCatching {
+                    repeat(25) { i ->
+                        val id = if (i % 2 == 0) "tab-live-1" else "tab-live-2"
+                        assertTrue("write failed on iteration $i", store.writeStateBytes(id, payload, isPrivate = false))
+                    }
+                }.onFailure { failures += it }
+            }
+            val pruner = Thread {
+                runCatching {
+                    repeat(25) {
+                        store.pruneOrphans(liveIds)
+                    }
+                }.onFailure { failures += it }
+            }
+
+            writer.start()
+            pruner.start()
+            writer.join()
+            pruner.join()
+
+            assertTrue("Concurrent write/prune failed: $failures", failures.isEmpty())
+            assertArrayEquals(payload, store.readStateBytes("tab-live-1", isPrivate = false))
+            assertArrayEquals(payload, store.readStateBytes("tab-live-2", isPrivate = false))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

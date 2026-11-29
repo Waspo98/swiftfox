@@ -2,7 +2,7 @@
 version: 1
 slug: "rbay-swiftfox-ui-browser-browserscreen-kt-7fa215e1"
 primary_target: "app/src/main/java/app/overbay/swiftfox/ui/browser/BrowserScreen.kt"
-related_targets: ["app/src/main/java/app/overbay/swiftfox/ui/theme/Theme.kt","app/src/main/java/app/overbay/swiftfox/ui/tabs/SpacesTabSwitcher.kt","app/src/main/java/app/overbay/swiftfox/ui/tabs/ArcSpacesSidebar.kt","app/src/main/java/app/overbay/swiftfox/ui/settings/QuickActionsSection.kt"]
+related_targets: ["app/src/main/java/app/overbay/swiftfox/ui/theme/Theme.kt","app/src/main/java/app/overbay/swiftfox/ui/tabs/SpacesTabSwitcher.kt","app/src/main/java/app/overbay/swiftfox/ui/tabs/SpacesSidebar.kt","app/src/main/java/app/overbay/swiftfox/ui/settings/QuickActionsSection.kt"]
 ---
 
 # Swiftfox Primary Browser Shell

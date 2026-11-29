@@ -371,7 +371,7 @@
       {
         "name": "tonal-level-1",
         "value": "none",
-        "purpose": "Docked ArcSpacesSidebar uses 1dp Material 3 tonal surface stepping (surfaceContainerLow) with no drop shadow."
+        "purpose": "Docked SpacesSidebar uses 1dp Material 3 tonal surface stepping (surfaceContainerLow) with no drop shadow."
       },
       {
         "name": "tonal-level-2",
@@ -381,7 +381,7 @@
       {
         "name": "tonal-level-3",
         "value": "none",
-        "purpose": "FindInPageBar and overlay ArcSpacesSidebar step to 3dp tonal elevation."
+        "purpose": "FindInPageBar and overlay SpacesSidebar step to 3dp tonal elevation."
       },
       {
         "name": "fab-resting",
@@ -425,17 +425,17 @@
       {
         "name": "folded",
         "value": "<600dp (0px–599px)",
-        "purpose": "Cover screen one-handed posture: SPLIT toolbar default, MOBILE site mode, slide-over ArcSpacesSidebar drawer, 540dp Start Page max width, 4-column Essentials."
+        "purpose": "Cover screen one-handed posture: SPLIT toolbar default, MOBILE site mode, slide-over SpacesSidebar drawer, 540dp Start Page max width, 4-column Essentials."
       },
       {
         "name": "unfolded-compact",
         "value": "600dp–779dp (or FoldingFeature FLAT / HALF_OPENED)",
-        "purpose": "Inner foldable posture: TOP toolbar default, DESKTOP site mode, SIDE_RAIL (68dp) unlocked, ArcSpacesSidebar 72dp collapsed / 232dp expanded."
+        "purpose": "Inner foldable posture: TOP toolbar default, DESKTOP site mode, SIDE_RAIL (68dp) unlocked, SpacesSidebar 72dp collapsed / 232dp expanded."
       },
       {
         "name": "unfolded-expanded",
         "value": ">=780dp",
-        "purpose": "Wide foldable / tablet posture: ArcSpacesSidebar expands to 264dp, Start Page widens to 720dp (4–5 column Essentials), adaptive 164dp tab card grid."
+        "purpose": "Wide foldable / tablet posture: SpacesSidebar expands to 264dp, Start Page widens to 720dp (4–5 column Essentials), adaptive 164dp tab card grid."
       }
     ]
   },

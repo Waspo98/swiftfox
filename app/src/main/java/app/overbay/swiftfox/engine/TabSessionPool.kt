@@ -9,18 +9,22 @@ import android.webkit.WebStorage
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import app.overbay.swiftfox.features.darkreader.DarkReaderInjector
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class TabSessionPool(
     private val maxWarmSessions: Int = 5,
     private val maxThumbnailCacheBytes: Long = DEFAULT_MAX_THUMBNAIL_BYTES,
     private val maxHibernatedBundles: Int = DEFAULT_MAX_HIBERNATED_BUNDLES,
     private val diskStore: TabStateDiskStore? = null,
-    private val ioScope: CoroutineScope? = null
+    private val ioScope: CoroutineScope? = null,
+    private val diskDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
 ) {
     private val lock = Any()
     private val warmSessions = LinkedHashMap<String, BrowserSession>(maxWarmSessions)
@@ -68,7 +72,7 @@ class TabSessionPool(
         val store = diskStore ?: return
         val scope = ioScope ?: return
         val rawBytes = store.marshallBundle(bundle) ?: return
-        scope.launch(Dispatchers.IO) {
+        scope.launch(diskDispatcher) {
             store.saveMarshalledState(tabId, rawBytes, isPrivate = false)
         }
     }
@@ -77,7 +81,7 @@ class TabSessionPool(
         if (isPrivate) return
         val store = diskStore ?: return
         val scope = ioScope ?: return
-        scope.launch(Dispatchers.IO) {
+        scope.launch(diskDispatcher) {
             store.saveThumbnail(tabId, bitmap, isPrivate = false)
         }
     }
@@ -86,7 +90,7 @@ class TabSessionPool(
         val store = diskStore ?: return
         val scope = ioScope
         if (scope != null) {
-            scope.launch(Dispatchers.IO) { store.deleteState(tabId) }
+            scope.launch(diskDispatcher) { store.deleteState(tabId) }
         } else {
             store.deleteState(tabId)
         }
@@ -96,7 +100,7 @@ class TabSessionPool(
         val store = diskStore ?: return
         val scope = ioScope
         if (scope != null) {
-            scope.launch(Dispatchers.IO) { store.deleteAllForTab(tabId) }
+            scope.launch(diskDispatcher) { store.deleteAllForTab(tabId) }
         } else {
             store.deleteAllForTab(tabId)
         }
@@ -232,14 +236,14 @@ class TabSessionPool(
                     }
                 }
             }
-            if (!session.isPrivate) {
-                val bundle = Bundle()
-                session.saveState(bundle)
-                synchronized(lock) {
-                    if (!warmSessions.containsKey(id)) {
-                        storeHibernatedBundleLocked(id, bundle)
-                    }
+            val bundle = Bundle()
+            session.saveState(bundle)
+            synchronized(lock) {
+                if (!warmSessions.containsKey(id)) {
+                    storeHibernatedBundleLocked(id, bundle)
                 }
+            }
+            if (!session.isPrivate) {
                 persistStateBundleAsync(id, bundle, isPrivate = false)
             }
             (session.webView.parent as? ViewGroup)?.removeView(session.webView)
@@ -541,7 +545,8 @@ class TabSessionPool(
     fun loadThumbnailFromDiskAsync(
         tabId: String,
         isPrivate: Boolean,
-        onLoaded: (Bitmap) -> Unit
+        isTabStillLive: () -> Boolean = { true },
+        onLoaded: (Bitmap) -> Unit = {}
     ) {
         if (isPrivate) return
         val existing = synchronized(lock) { thumbnails[tabId] }
@@ -553,19 +558,20 @@ class TabSessionPool(
         val scope = ioScope ?: return
         scope.launch(Dispatchers.IO) {
             val loaded = store.loadThumbnail(tabId, isPrivate = false) ?: return@launch
-            var inserted = false
-            var evictedKeys: Set<String> = emptySet()
-            val resolved = synchronized(lock) {
-                val existingNow = thumbnails[tabId]
-                if (existingNow != null) {
-                    existingNow
-                } else {
-                    inserted = true
-                    evictedKeys = putThumbnailLocked(tabId, loaded)
-                    loaded
-                }
-            }
             withContext(Dispatchers.Main) {
+                if (!isTabStillLive()) return@withContext
+                var inserted = false
+                var evictedKeys: Set<String> = emptySet()
+                val resolved = synchronized(lock) {
+                    val existingNow = thumbnails[tabId]
+                    if (existingNow != null) {
+                        existingNow
+                    } else {
+                        inserted = true
+                        evictedKeys = putThumbnailLocked(tabId, loaded)
+                        loaded
+                    }
+                }
                 if (inserted) {
                     if (evictedKeys.isNotEmpty()) {
                         onThumbnailsEvicted?.invoke(evictedKeys)
@@ -600,7 +606,7 @@ class TabSessionPool(
         val store = diskStore ?: return
         val scope = ioScope
         if (scope != null) {
-            scope.launch(Dispatchers.IO) {
+            scope.launch(diskDispatcher) {
                 store.pruneOrphans(liveNormalTabIds)
             }
         } else {
@@ -667,7 +673,7 @@ class TabSessionPool(
                 if (clearCache) store.clearAllThumbnails()
             }
             if (scope != null) {
-                scope.launch(Dispatchers.IO) { cleanupTask() }
+                scope.launch(diskDispatcher) { cleanupTask() }
             } else {
                 cleanupTask()
             }

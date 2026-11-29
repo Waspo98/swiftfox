@@ -39,7 +39,6 @@ import app.overbay.swiftfox.features.adblock.AdblockEngineStatus
 import app.overbay.swiftfox.features.darkreader.DarkReaderConfig
 import app.overbay.swiftfox.features.omnibox.OmniboxEngine
 import app.overbay.swiftfox.features.sharing.CleanUrlSanitizer
-import app.overbay.swiftfox.features.userscripts.UserscriptRunAt
 import app.overbay.swiftfox.features.webapps.WebAppDetector
 import app.overbay.swiftfox.features.webapps.WebAppDisplayMode
 import app.overbay.swiftfox.features.webapps.WebAppManifestParser

@@ -14,7 +14,6 @@ import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
-import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -328,6 +327,10 @@ class BrowserSession(
     var webDarkDirty: Boolean = false
 
     @Volatile
+    var isBackgrounded: Boolean = false
+        private set
+
+    @Volatile
     var isPausedForBackground: Boolean = false
         private set
 
@@ -606,10 +609,17 @@ class BrowserSession(
                 val hasVideo = obj.optBoolean("hasVideo", false)
                 val title = obj.optString("title", "")
                 webView.isMediaCurrentlyPlaying = isPlaying
-                if (isPlaying && webView.allowBackgroundPlayback) {
-                    setRendererPriority(important = true)
-                } else if (!isPlaying && isPausedForBackground) {
-                    setRendererPriority(important = false)
+                if (isBackgrounded) {
+                    val keepImportant = TabMemoryPolicy.shouldKeepRendererImportant(
+                        isBackgrounded = true,
+                        allowBackgroundPlayback = webView.allowBackgroundPlayback,
+                        isMediaPlaying = isPlaying
+                    )
+                    setRendererPriority(important = keepImportant)
+                    if (!keepImportant && !isPausedForBackground) {
+                        isPausedForBackground = true
+                        runCatching { webView.onPause() }
+                    }
                 }
                 callbackProxy.onMediaPlaybackStateChanged(tabId, isPlaying, hasVideo, title)
             }
@@ -907,8 +917,18 @@ class BrowserSession(
     }
 
     fun pauseIfBackground() {
-        if (isDestroyed || isPausedForBackground) return
-        if (webView.allowBackgroundPlayback && webView.isMediaCurrentlyPlaying) return
+        if (isDestroyed) return
+        isBackgrounded = true
+        val keepImportant = TabMemoryPolicy.shouldKeepRendererImportant(
+            isBackgrounded = true,
+            allowBackgroundPlayback = webView.allowBackgroundPlayback,
+            isMediaPlaying = webView.isMediaCurrentlyPlaying
+        )
+        if (keepImportant) {
+            setRendererPriority(important = true)
+            return
+        }
+        if (isPausedForBackground) return
         isPausedForBackground = true
         setRendererPriority(important = false)
         runCatching { webView.onPause() }
@@ -916,6 +936,7 @@ class BrowserSession(
 
     fun resumeIfActive() {
         if (isDestroyed) return
+        isBackgrounded = false
         setRendererPriority(important = true)
         if (isPausedForBackground) {
             isPausedForBackground = false
@@ -962,8 +983,17 @@ class BrowserSession(
 
     fun applyBackgroundPlayback(enabled: Boolean) {
         webView.allowBackgroundPlayback = enabled
-        if (isPausedForBackground && webView.isMediaCurrentlyPlaying) {
-            setRendererPriority(important = enabled)
+        if (isBackgrounded) {
+            val keepImportant = TabMemoryPolicy.shouldKeepRendererImportant(
+                isBackgrounded = true,
+                allowBackgroundPlayback = enabled,
+                isMediaPlaying = webView.isMediaCurrentlyPlaying
+            )
+            setRendererPriority(important = keepImportant)
+            if (!keepImportant && !isPausedForBackground) {
+                isPausedForBackground = true
+                runCatching { webView.onPause() }
+            }
         }
     }
 

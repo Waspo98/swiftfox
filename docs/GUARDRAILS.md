@@ -13,6 +13,10 @@ Read this file only when modifying native JNI, Sync/R8/backup config, `ProfileSt
 - Optional per-Space container isolation uses `space_<id>` profiles.
 - Mozilla Account OAuth in `FxAAuthWebViewOverlay` uses a dedicated auth profile (`FXA_AUTH_PROFILE_NAME`).
 
+## Room Schema Export & Explicit Migrations
+- `SwiftfoxDatabase` uses `exportSchema = true` outputting to `app/schemas/`.
+- For every future schema change, bump the database version, add an explicit `Migration` (never destructive upgrade fallbacks), commit the new exported schema JSON under `app/schemas/`, and extend `app/src/androidTest/.../SwiftfoxMigrationAndSmokeTest.kt`.
+
 ## Sync Isolation, Backup Exclusions & R8 Rules
 - Keep local Room storage decoupled from Mozilla Sync so browsing never depends on network/FxA state.
 - Keep `app/src/main/res/xml/data_extraction_rules.xml` excluding Room databases, `places.sqlite`, `tabs.sqlite`, and `app_webview` from Android cloud backup and device transfer.

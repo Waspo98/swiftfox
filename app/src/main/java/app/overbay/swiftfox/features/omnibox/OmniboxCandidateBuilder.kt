@@ -2,6 +2,7 @@ package app.overbay.swiftfox.features.omnibox
 
 import app.overbay.swiftfox.data.db.BookmarkEntity
 import app.overbay.swiftfox.data.db.HistoryEntity
+import app.overbay.swiftfox.data.db.SyncedRemoteTabEntity
 import app.overbay.swiftfox.data.prefs.BrowserSettings
 import app.overbay.swiftfox.features.sync.MozillaSyncCoordinator
 import app.overbay.swiftfox.ui.browser.BrowserUiState
@@ -15,6 +16,9 @@ object OmniboxCandidateBuilder {
 
     fun buildInMemoryCandidates(
         state: BrowserUiState,
+        bookmarks: List<BookmarkEntity> = emptyList(),
+        history: List<HistoryEntity> = emptyList(),
+        syncedRemoteTabs: List<SyncedRemoteTabEntity> = emptyList(),
         maxBookmarksAndHistory: Int = Int.MAX_VALUE
     ): List<AutocompleteCandidate> {
         val inPrivate = state.isPrivateView
@@ -74,10 +78,10 @@ object OmniboxCandidateBuilder {
                         )
                     )
                 }
-                val remoteSlice = if (state.syncedRemoteTabs.size > maxRemoteTabs) {
-                    state.syncedRemoteTabs.take(maxRemoteTabs)
+                val remoteSlice = if (syncedRemoteTabs.size > maxRemoteTabs) {
+                    syncedRemoteTabs.take(maxRemoteTabs)
                 } else {
-                    state.syncedRemoteTabs
+                    syncedRemoteTabs
                 }
                 remoteSlice.forEach { remoteTab ->
                     add(
@@ -90,10 +94,10 @@ object OmniboxCandidateBuilder {
                     )
                 }
             }
-            val bookmarkSlice = if (state.bookmarks.size > maxBookmarksAndHistory) {
-                state.bookmarks.take(maxBookmarksAndHistory)
+            val bookmarkSlice = if (bookmarks.size > maxBookmarksAndHistory) {
+                bookmarks.take(maxBookmarksAndHistory)
             } else {
-                state.bookmarks
+                bookmarks
             }
             bookmarkSlice.forEach { bm ->
                 add(
@@ -106,10 +110,10 @@ object OmniboxCandidateBuilder {
                 )
             }
             if (!inPrivate) {
-                val historySlice = if (state.history.size > maxBookmarksAndHistory) {
-                    state.history.take(maxBookmarksAndHistory)
+                val historySlice = if (history.size > maxBookmarksAndHistory) {
+                    history.take(maxBookmarksAndHistory)
                 } else {
-                    state.history
+                    history
                 }
                 historySlice.forEach { h ->
                     add(

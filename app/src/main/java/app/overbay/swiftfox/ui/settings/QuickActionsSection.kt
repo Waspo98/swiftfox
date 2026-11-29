@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.overbay.swiftfox.data.db.SiteOverrideEntity
+import app.overbay.swiftfox.data.db.ZappedRuleEntity
 import app.overbay.swiftfox.data.prefs.BrowserSettings
 import app.overbay.swiftfox.data.prefs.SiteMode
 import app.overbay.swiftfox.data.prefs.ThemeMode
@@ -243,6 +244,7 @@ fun QuickActionsSection(
     externalAppLabel: String? = null,
     onOpenInApp: () -> Unit = {},
     activeTabBlockedCount: Int = 0,
+    zappedRules: List<ZappedRuleEntity> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val activeTab = state.activeTab
@@ -295,13 +297,13 @@ fun QuickActionsSection(
         isWebPage,
         activeHost,
         isPrivateTab,
-        state.zappedRules,
+        zappedRules,
         state.privateZappedRules
     ) {
         if (!isWebPage || activeHost.isBlank()) {
             0
         } else {
-            val persistent = state.zappedRules.filter {
+            val persistent = zappedRules.filter {
                 it.enabled && it.host.equals(activeHost, ignoreCase = true)
             }
             if (isPrivateTab) {

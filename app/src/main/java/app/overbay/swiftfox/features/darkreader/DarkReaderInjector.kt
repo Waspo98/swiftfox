@@ -15,48 +15,55 @@ class DarkReaderInjector(context: Context?) {
     private val appContext: Context? = context?.applicationContext ?: context
     private val json = Json { ignoreUnknownKeys = true }
 
+    private val lock = Any()
+
     @Volatile
-    private var assetsWarmed: Boolean = false
+    private var cachedSubframeRuntimeScript: String? = null
 
-    private val darkReaderJs: String by lazy {
-        readAsset("js/darkreader.min.js")
-    }
-
-    private val amoledJs: String by lazy {
-        readAsset("js/darkreader_amoled.js")
-    }
-
-    private val bridgeJs: String by lazy {
-        readAsset("js/darkreader_bridge.js")
-    }
-
-    private val subframeJs: String by lazy {
-        readAsset("js/darkreader_subframe.js")
-    }
-
-    private val subframeRuntimeScript: String by lazy {
-        assembleSubframeRuntimeScript(darkReaderJs, amoledJs, subframeJs)
-    }
-
-    /**
-     * Pre-concatenated static main-frame bootstrap factory (`function(rk, bt){...}`) so
-     * [buildApplyScript] never re-copies ~137 KB of static JS assets across separate builders.
-     */
-    private val mainFrameBootstrapFactory: String by lazy {
-        assembleMainFrameBootstrapFactory(darkReaderJs, amoledJs, bridgeJs)
-    }
+    @Volatile
+    private var cachedMainFrameBootstrapFactory: String? = null
 
     val isSubframeRuntimeWarmed: Boolean
-        get() = assetsWarmed
+        get() = cachedSubframeRuntimeScript != null
 
     fun warmUpAssets() {
-        darkReaderJs
-        amoledJs
-        bridgeJs
-        subframeJs
-        subframeRuntimeScript
-        mainFrameBootstrapFactory
-        assetsWarmed = true
+        getOrBuildSubframeRuntimeScript()
+        getOrBuildMainFrameBootstrapFactory()
+    }
+
+    fun trimMemory() {
+        synchronized(lock) {
+            cachedSubframeRuntimeScript = null
+            cachedMainFrameBootstrapFactory = null
+        }
+    }
+
+    private fun getOrBuildSubframeRuntimeScript(): String {
+        cachedSubframeRuntimeScript?.let { return it }
+        return synchronized(lock) {
+            cachedSubframeRuntimeScript?.let { return@synchronized it }
+            val built = assembleSubframeRuntimeScript(
+                darkReaderSource = readAsset("js/darkreader.min.js"),
+                amoledSource = readAsset("js/darkreader_amoled.js"),
+                subframeSource = readAsset("js/darkreader_subframe.js")
+            )
+            cachedSubframeRuntimeScript = built
+            built
+        }
+    }
+
+    private fun getOrBuildMainFrameBootstrapFactory(): String {
+        cachedMainFrameBootstrapFactory?.let { return it }
+        return synchronized(lock) {
+            cachedMainFrameBootstrapFactory?.let { return@synchronized it }
+            val built = assembleMainFrameBootstrapFactory(
+                darkReaderSource = readAsset("js/darkreader.min.js"),
+                amoledSource = readAsset("js/darkreader_amoled.js"),
+                bridgeSource = readAsset("js/darkreader_bridge.js")
+            )
+            cachedMainFrameBootstrapFactory = built
+            built
+        }
     }
 
     /**
@@ -64,7 +71,7 @@ class DarkReaderInjector(context: Context?) {
      * Exits immediately in `window === window.top` and lazily initializes `darkreader.min.js`
      * inside a CommonJS closure without leaking `window.DarkReader` or `window.chrome.runtime`.
      */
-    fun buildSubframeRuntimeScript(): String = subframeRuntimeScript
+    fun buildSubframeRuntimeScript(): String = getOrBuildSubframeRuntimeScript()
 
     internal fun assembleSubframeRuntimeScript(
         darkReaderSource: String,
@@ -102,16 +109,18 @@ class DarkReaderInjector(context: Context?) {
         }
     }
 
-    private fun assembleMainFrameBootstrapFactory(
+    internal fun assembleMainFrameBootstrapFactory(
         darkReaderSource: String,
         amoledSource: String,
         bridgeSource: String
     ): String {
         if (bridgeSource.isEmpty()) return ""
-        return buildString(darkReaderSource.length + amoledSource.length + bridgeSource.length + 680) {
+        return buildString(darkReaderSource.length + amoledSource.length + bridgeSource.length + 760) {
             append("function(rk,bt){\n")
             append("var __drRef=null;\n")
+            append("var ensureDarkReader=function(){\n")
             if (darkReaderSource.isNotEmpty()) {
+                append("if(!__drRef||typeof __drRef.enable!=='function'){\n")
                 append("var __drExp={},__drMod={exports:__drExp},__drChrome={runtime:{}};\n")
                 append("var __hadCh=Object.prototype.hasOwnProperty.call(window,'chrome'),__prevCh=window.chrome;\n")
                 append("try{\n")
@@ -122,9 +131,12 @@ class DarkReaderInjector(context: Context?) {
                 append("if(!__hadCh){try{delete window.chrome;}catch(e){}}else{try{window.chrome=__prevCh;}catch(e){}}\n")
                 append("}\n")
                 append("__drRef=(__drMod.exports&&typeof __drMod.exports.enable==='function')?__drMod.exports:(typeof DarkReader!=='undefined'?DarkReader:null);\n")
+                append("}\n")
             } else {
-                append("__drRef=typeof DarkReader!=='undefined'?DarkReader:null;\n")
+                append("if(!__drRef){__drRef=typeof DarkReader!=='undefined'?DarkReader:null;}\n")
             }
+            append("return __drRef;\n")
+            append("};\n")
             append("var createAmoled=")
             if (amoledSource.isNotEmpty()) {
                 append(amoledSource)
@@ -133,7 +145,7 @@ class DarkReaderInjector(context: Context?) {
             }
             append(";\n")
             append(bridgeSource)
-            append("(rk,bt,createAmoled,__drRef);\n")
+            append("(rk,bt,createAmoled,ensureDarkReader);\n")
             append("}")
         }
     }
@@ -160,7 +172,7 @@ class DarkReaderInjector(context: Context?) {
         val keyLit = json.encodeToString(runtimeKey)
         val tokenLit = json.encodeToString(bridgeToken)
         val originLit = if (expectedOrigin.isNotBlank()) json.encodeToString(expectedOrigin) else ""
-        val factory = mainFrameBootstrapFactory
+        val factory = getOrBuildMainFrameBootstrapFactory()
         return buildString(factory.length + configJson.length + originLit.length + 280) {
             append("(function(){\n")
             if (originLit.isNotEmpty()) {

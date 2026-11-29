@@ -1,13 +1,17 @@
 package app.overbay.swiftfox
 
+import android.app.ActivityManager
 import android.app.Application
-import android.content.ComponentCallbacks2
+import android.content.Context
 import android.os.Looper
 import android.webkit.WebView
 import app.overbay.swiftfox.data.db.SwiftfoxDatabase
 import app.overbay.swiftfox.data.prefs.PreferencesRepository
+import app.overbay.swiftfox.data.prefs.WebDarkModePreference
 import app.overbay.swiftfox.engine.SessionEngineCoordinator
+import app.overbay.swiftfox.engine.TabMemoryPolicy
 import app.overbay.swiftfox.engine.TabSessionPool
+import app.overbay.swiftfox.engine.TabStateDiskStore
 import app.overbay.swiftfox.features.adblock.AdblockEngine
 import app.overbay.swiftfox.features.adblock.FilterListRepository
 import app.overbay.swiftfox.features.adblock.FilterListUpdateWorker
@@ -102,10 +106,32 @@ class SwiftfoxApp : Application() {
     lateinit var serviceWorkerAdblockHelper: ServiceWorkerAdblockHelper
         private set
 
-    val tabSessionPool = TabSessionPool(maxWarmSessions = 5)
+    lateinit var tabStateDiskStore: TabStateDiskStore
+        private set
+
+    lateinit var tabSessionPool: TabSessionPool
+        private set
+
+    private var resolvedMaxWarmSessions: Int = 5
 
     override fun onCreate() {
         super.onCreate()
+        val memInfo = ActivityManager.MemoryInfo()
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        am?.getMemoryInfo(memInfo)
+        resolvedMaxWarmSessions = TabMemoryPolicy.resolveMaxWarmSessions(
+            totalRamBytes = memInfo.totalMem,
+            isLowRamDevice = am?.isLowRamDevice == true
+        )
+        tabStateDiskStore = TabStateDiskStore(this)
+        tabSessionPool = TabSessionPool(
+            maxWarmSessions = resolvedMaxWarmSessions,
+            diskStore = tabStateDiskStore,
+            ioScope = appScope
+        )
+        appScope.launch {
+            tabStateDiskStore.warmIndex()
+        }
         database = SwiftfoxDatabase.getInstance(this)
         preferencesRepository = PreferencesRepository(this)
         val lazyClientProvider: () -> OkHttpClient = { httpClient }
@@ -225,13 +251,15 @@ class SwiftfoxApp : Application() {
         // Zapper and Readability JS remain lazily loaded on demand to save cold-start I/O & RAM.
         appScope.launch {
             topDomainsRepository.warmUp()
-            darkReaderInjector.warmUpAssets()
             userscriptBridge.warmUpAssets()
             FilterListUpdateWorker.schedulePeriodic(this@SwiftfoxApp)
         }
 
         appScope.launch {
             val initialSettings = preferencesRepository.settingsFlow.first()
+            if (initialSettings.webDarkMode != WebDarkModePreference.OFF) {
+                darkReaderInjector.warmUpAssets()
+            }
             database.seedDefaultsIfEmpty(seedInitialContent = !initialSettings.hasSeededDefaults)
             if (!initialSettings.hasSeededDefaults) {
                 preferencesRepository.setHasSeededDefaults(true)
@@ -250,18 +278,30 @@ class SwiftfoxApp : Application() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        // TRIM_MEMORY_UI_HIDDEN (20) fires on every normal app switch — only hibernate warm
-        // background tabs under genuine system memory pressure.
-        val isGenuineMemoryPressure =
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
-        if (isGenuineMemoryPressure) {
-            val isCritical = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-                level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
-            tabSessionPool.hibernateBackgroundSessions(evictThumbnails = true)
-            faviconRepository.trimMemory(evictAll = isCritical)
+        val memInfo = ActivityManager.MemoryInfo()
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        am?.getMemoryInfo(memInfo)
+        val action = TabMemoryPolicy.resolveTrimAction(
+            level = level,
+            totalRamBytes = memInfo.totalMem,
+            availRamBytes = memInfo.availMem,
+            isLowMemory = memInfo.lowMemory,
+            maxWarmSessions = resolvedMaxWarmSessions
+        )
+        if (action.targetWarmSessions != null) {
+            tabSessionPool.trimWarmSessionsTo(
+                targetCount = action.targetWarmSessions,
+                evictThumbnails = action.trimCaches
+            )
+        } else if (action.trimCaches) {
+            tabSessionPool.trimThumbnailsOnly()
+        }
+        if (action.trimCaches) {
+            faviconRepository.trimMemory(evictAll = action.evictAllCaches)
             clearGlobalReaderImageCache()
+            if (action.evictAllCaches) {
+                darkReaderInjector.trimMemory()
+            }
         }
     }
 }

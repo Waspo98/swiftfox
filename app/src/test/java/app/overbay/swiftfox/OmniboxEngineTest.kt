@@ -576,26 +576,34 @@ class OmniboxEngineTest {
                     url = "https://github.com/",
                     domain = "github.com"
                 )
-            ),
-            syncedRemoteTabs = listOf(
-                SyncedRemoteTabEntity(
-                    id = "rt1",
-                    deviceId = "dev1",
-                    deviceName = "Zen Desktop",
-                    title = "Ars Technica",
-                    url = "https://arstechnica.com/"
-                )
-            ),
-            history = listOf(
-                HistoryEntity(url = "https://overbay.app/", title = "Overbay", visitCount = 5)
             )
         )
+        val syncedRemoteTabs = listOf(
+            SyncedRemoteTabEntity(
+                id = "rt1",
+                deviceId = "dev1",
+                deviceName = "Zen Desktop",
+                title = "Ars Technica",
+                url = "https://arstechnica.com/"
+            )
+        )
+        val history = listOf(
+            HistoryEntity(url = "https://overbay.app/", title = "Overbay", visitCount = 5)
+        )
 
-        val normalCandidates = OmniboxCandidateBuilder.buildInMemoryCandidates(baseState)
+        val normalCandidates = OmniboxCandidateBuilder.buildInMemoryCandidates(
+            state = baseState,
+            history = history,
+            syncedRemoteTabs = syncedRemoteTabs
+        )
         assertTrue(normalCandidates.any { it.url == "https://www.theverge.com/" && it.priority == OmniboxEngine.PRIORITY_UNLOADED_TAB })
         assertTrue(normalCandidates.any { it.url == "https://arstechnica.com/" && it.priority == OmniboxEngine.PRIORITY_REMOTE_TAB })
 
-        val privateCandidates = OmniboxCandidateBuilder.buildInMemoryCandidates(baseState.copy(isPrivateView = true))
+        val privateCandidates = OmniboxCandidateBuilder.buildInMemoryCandidates(
+            state = baseState.copy(isPrivateView = true),
+            history = history,
+            syncedRemoteTabs = syncedRemoteTabs
+        )
         assertTrue(privateCandidates.isEmpty())
     }
 
@@ -837,9 +845,7 @@ class OmniboxEngineTest {
 
         val normalState = BrowserUiState(
             settings = BrowserSettings(syncHistoryEnabled = true),
-            bookmarks = listOf(bm1, bm2),
             tabs = listOf(unloadedPinnedTab, openTab, privateTab, startTab),
-            history = listOf(hist1),
             activeTabId = openTab.id,
             isPrivateView = false
         )
@@ -849,6 +855,8 @@ class OmniboxEngineTest {
             scope = OmniboxSearchScope.Bookmarks,
             query = "kotlin",
             state = normalState,
+            bookmarks = listOf(bm1, bm2),
+            history = listOf(hist1),
             searchBookmarksByPrefix = { _, _ -> listOf(bm1) },
             searchBookmarks = { _, _ -> listOf(bm1, bm2) },
             searchHistoryByPrefix = { _, _ -> emptyList() },
@@ -862,6 +870,8 @@ class OmniboxEngineTest {
             scope = OmniboxSearchScope.Tabs,
             query = "kotlin",
             state = normalState,
+            bookmarks = listOf(bm1, bm2),
+            history = listOf(hist1),
             searchBookmarksByPrefix = { _, _ -> emptyList() },
             searchBookmarks = { _, _ -> emptyList() },
             searchHistoryByPrefix = { _, _ -> emptyList() },

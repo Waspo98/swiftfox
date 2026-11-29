@@ -1117,6 +1117,20 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
         popupSession?.rebindContext(context)
     }
 
+    fun onHostForegrounded() {
+        mainSession?.takeUnless { it.isDestroyed }?.setRendererPriority(important = true)
+        popupSession?.takeUnless { it.isDestroyed }?.setRendererPriority(important = true)
+    }
+
+    fun onHostBackgrounded() {
+        val main = mainSession?.takeUnless { it.isDestroyed }
+        if (main != null) {
+            val keepImportant = main.webView.allowBackgroundPlayback && main.webView.isMediaCurrentlyPlaying
+            main.setRendererPriority(important = keepImportant)
+        }
+        popupSession?.takeUnless { it.isDestroyed }?.setRendererPriority(important = false)
+    }
+
     fun unbindHostContext(activityContext: Context) {
         if (boundHostContext !== activityContext) return
         boundHostContext = app

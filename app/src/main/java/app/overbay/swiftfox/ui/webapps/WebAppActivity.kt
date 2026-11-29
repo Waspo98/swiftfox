@@ -192,11 +192,13 @@ class WebAppActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        viewModel.onHostForegrounded()
         updateControlsNotificationIfActive()
     }
 
     override fun onStop() {
         super.onStop()
+        viewModel.onHostBackgrounded()
         cancelControlsNotification()
         runCatching { android.webkit.CookieManager.getInstance().flush() }
     }

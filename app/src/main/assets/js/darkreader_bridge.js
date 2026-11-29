@@ -1,11 +1,23 @@
-(function (runtimeKey, bridgeToken, createAmoledController, injectedDarkReader) {
+(function (runtimeKey, bridgeToken, createAmoledController, darkReaderProvider) {
   if (!runtimeKey || !bridgeToken || Object.prototype.hasOwnProperty.call(window, runtimeKey)) {
     return;
   }
 
-  function resolveDarkReader() {
-    if (injectedDarkReader && typeof injectedDarkReader.enable === 'function') {
-      return injectedDarkReader;
+  var darkReaderInstance = null;
+  function resolveDarkReader(allowLazyInit) {
+    if (darkReaderInstance && typeof darkReaderInstance.enable === 'function') {
+      return darkReaderInstance;
+    }
+    if (darkReaderProvider && typeof darkReaderProvider.enable === 'function') {
+      darkReaderInstance = darkReaderProvider;
+      return darkReaderInstance;
+    }
+    if (allowLazyInit && typeof darkReaderProvider === 'function') {
+      var loaded = darkReaderProvider();
+      if (loaded && typeof loaded.enable === 'function') {
+        darkReaderInstance = loaded;
+        return darkReaderInstance;
+      }
     }
     return typeof DarkReader !== 'undefined' ? DarkReader : undefined;
   }
@@ -234,8 +246,13 @@
   }
 
   function enableDarkReader(config) {
-    var dr = resolveDarkReader();
+    var dr = resolveDarkReader(true);
     if (!dr || typeof dr.enable !== 'function') return;
+    if (!fetchMethodSet && typeof dr.setFetchMethod === 'function' &&
+        typeof window.fetch === 'function') {
+      dr.setFetchMethod(window.fetch.bind(window));
+      fetchMethodSet = true;
+    }
     var brightness = typeof config.brightness === 'number' ? config.brightness : 100;
     var contrast = typeof config.contrast === 'number' ? config.contrast : 100;
     var sepia = typeof config.sepia === 'number' ? config.sepia : 0;
@@ -306,14 +323,14 @@
 
   function disableDarkReaderSafe() {
     teardownAmoledVarOverride();
-    var dr = resolveDarkReader();
+    var dr = resolveDarkReader(false);
     if (dr && typeof dr.disable === 'function') {
       dr.disable();
     }
   }
 
   function isDarkReaderActive() {
-    var dr = resolveDarkReader();
+    var dr = resolveDarkReader(false);
     return !!dr &&
       typeof dr.isEnabled === 'function' &&
       dr.isEnabled();
@@ -491,18 +508,6 @@
       if (!config || typeof config !== 'object') return;
       lastConfig = config;
 
-      var dr = resolveDarkReader();
-      if (!dr || typeof dr.enable !== 'function') {
-        clearPrepaintStyle();
-        return;
-      }
-
-      if (!fetchMethodSet && typeof dr.setFetchMethod === 'function' &&
-          typeof window.fetch === 'function') {
-        dr.setFetchMethod(window.fetch.bind(window));
-        fetchMethodSet = true;
-      }
-
       if (!config.enabled) {
         teardownNativeDarkObserver();
         clearMediaQueryRecheckTimer();
@@ -556,6 +561,18 @@
         clearMediaQueryRecheckTimer();
         nativeDarkCache = null;
         probedDarkSignalSignature = null;
+      }
+
+      var dr = resolveDarkReader(true);
+      if (!dr || typeof dr.enable !== 'function') {
+        clearPrepaintStyle();
+        return;
+      }
+
+      if (!fetchMethodSet && typeof dr.setFetchMethod === 'function' &&
+          typeof window.fetch === 'function') {
+        dr.setFetchMethod(window.fetch.bind(window));
+        fetchMethodSet = true;
       }
 
       var nextSignature = buildConfigSignature(config);

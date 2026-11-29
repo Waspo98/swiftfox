@@ -570,7 +570,11 @@ internal fun LazyListScope.tabsWorkspacesSettingsItems(
 
 internal fun LazyListScope.adBlockScriptsSettingsItems(
     state: BrowserUiState,
-    viewModel: BrowserViewModel
+    viewModel: BrowserViewModel,
+    enabledFilterListsCount: Int = 0,
+    zappedRulesCount: Int = 0,
+    activeUserscriptsCount: Int = 0,
+    totalUserscriptsCount: Int = 0
 ) {
     val settings = state.settings
     item(key = "adblock_section", contentType = "settings_section") {
@@ -599,13 +603,13 @@ internal fun LazyListScope.adBlockScriptsSettingsItems(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             SettingsNavigationRow(
                 title = "Filter lists",
-                subtitle = "${state.filterLists.count { it.enabled }} enabled · Add custom EasyList or uBO URLs",
+                subtitle = "$enabledFilterListsCount enabled · Add custom EasyList or uBO URLs",
                 onClick = { viewModel.setOverlay(BrowserOverlay.FILTER_LISTS) }
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             SettingsNavigationRow(
                 title = "Zapped element rules",
-                subtitle = "${state.zappedRules.size} saved per-site rules",
+                subtitle = "$zappedRulesCount saved per-site rules",
                 onClick = { viewModel.setOverlay(BrowserOverlay.ZAPPED_RULES) }
             )
         }
@@ -622,7 +626,7 @@ internal fun LazyListScope.adBlockScriptsSettingsItems(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             SettingsNavigationRow(
                 title = "Manage userscripts",
-                subtitle = "${state.userscripts.count { it.enabled }} active · ${state.userscripts.size} installed",
+                subtitle = "$activeUserscriptsCount active · $totalUserscriptsCount installed",
                 onClick = { viewModel.setOverlay(BrowserOverlay.USERSCRIPTS) }
             )
         }

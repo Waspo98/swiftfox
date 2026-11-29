@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.overbay.swiftfox.data.db.SyncedRemoteTabEntity
 import app.overbay.swiftfox.features.sync.SyncAccountState
 import app.overbay.swiftfox.ui.browser.BrowserUiState
 import app.overbay.swiftfox.ui.components.SwiftfoxSegmentedControl
@@ -75,6 +76,8 @@ import java.util.Locale
 @Composable
 fun SyncOverlay(
     state: BrowserUiState,
+    bookmarksCount: Int = 0,
+    syncedRemoteTabs: List<SyncedRemoteTabEntity> = emptyList(),
     onBack: () -> Unit,
     onSignIn: () -> Unit,
     onPairQr: () -> Unit,
@@ -92,7 +95,7 @@ fun SyncOverlay(
 ) {
     val syncStatus = state.syncStatus
     val settings = state.settings
-    val remoteTabGroups = remember(state.syncedRemoteTabs) { state.remoteTabGroups }
+    val remoteTabGroups = remember(syncedRemoteTabs) { BrowserUiState.groupRemoteTabs(syncedRemoteTabs) }
     val intervals = remember { listOf(0 to "Manual", 30 to "30 min", 60 to "1 hour", 240 to "4 hours") }
     var showSignOutDialog by remember { mutableStateOf(false) }
 
@@ -406,8 +409,8 @@ fun SyncOverlay(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                SyncStatPill("${state.bookmarks.size} bookmarks")
-                                SyncStatPill("${state.syncedRemoteTabs.size} remote tabs")
+                                SyncStatPill("$bookmarksCount bookmarks")
+                                SyncStatPill("${syncedRemoteTabs.size} remote tabs")
                                 val syncedSpaces = state.spaces.count { !it.syncGuid.isNullOrBlank() }
                                 if (syncedSpaces > 0) {
                                     SyncStatPill("$syncedSpaces Zen Spaces")
@@ -500,7 +503,7 @@ fun SyncOverlay(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${remoteTabGroups.size} devices · ${state.syncedRemoteTabs.size} open tabs",
+                                    text = "${remoteTabGroups.size} devices · ${syncedRemoteTabs.size} open tabs",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,

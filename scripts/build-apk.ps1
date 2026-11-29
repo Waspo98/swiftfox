@@ -2,7 +2,8 @@
 param(
     [switch]$SkipUpload = $false,
     [switch]$IncludeX86 = $false,
-    [switch]$Beta = $false
+    [switch]$Beta = $false,
+    [switch]$VerboseBuild = $false
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,20 +14,17 @@ if (-not $env:ANDROID_HOME -and $env:LOCALAPPDATA) {
 
 $branch = (git -C $repoRoot branch --show-current).Trim()
 $isBeta = $Beta -or ($branch.ToLower() -eq "beta")
-$gradleProps = @()
+$gradleProps = @("--console=plain")
+if (-not $VerboseBuild) { $gradleProps += "-q" }
 if ($Beta) { $gradleProps += "-PbetaBuild=true" }
 if ($IncludeX86) { $gradleProps += "-PincludeX86=true" }
 
 Push-Location $repoRoot
 try {
-    Write-Host "==> Running unit tests via Gradle..." -ForegroundColor Cyan
-    & .\gradlew.bat :app:testDebugUnitTest @gradleProps
-    if ($LASTEXITCODE -ne 0) { throw "Unit tests failed" }
-
     $abiLabel = if ($IncludeX86) { "arm64-v8a + x86_64" } else { "arm64-v8a" }
-    Write-Host "==> Compiling Android debug APK ($abiLabel) via Gradle..." -ForegroundColor Cyan
-    & .\gradlew.bat :app:assembleDebug @gradleProps
-    if ($LASTEXITCODE -ne 0) { throw "Gradle APK build failed" }
+    Write-Host "==> Running unit tests & compiling debug APK ($abiLabel) via Gradle..." -ForegroundColor Cyan
+    & .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug @gradleProps
+    if ($LASTEXITCODE -ne 0) { throw "Gradle unit tests or APK build failed" }
 }
 finally {
     Pop-Location

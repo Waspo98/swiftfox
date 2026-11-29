@@ -140,7 +140,15 @@ fun SettingsScreen(
     }
 
     val layoutDirection = LocalLayoutDirection.current
-    val remoteTabGroups = remember(state.syncedRemoteTabs) { state.remoteTabGroups }
+    val bookmarks by viewModel.bookmarksFlow.collectAsStateWithLifecycle()
+    val history by viewModel.historyFlow.collectAsStateWithLifecycle()
+    val downloads by viewModel.downloadsFlow.collectAsStateWithLifecycle()
+    val webApps by viewModel.webAppsFlow.collectAsStateWithLifecycle()
+    val filterLists by viewModel.filterListsFlow.collectAsStateWithLifecycle()
+    val zappedRules by viewModel.zappedRulesFlow.collectAsStateWithLifecycle()
+    val userscripts by viewModel.userscriptsFlow.collectAsStateWithLifecycle()
+    val syncedRemoteTabs by viewModel.syncedRemoteTabsFlow.collectAsStateWithLifecycle()
+    val remoteTabGroups = remember(syncedRemoteTabs) { BrowserUiState.groupRemoteTabs(syncedRemoteTabs) }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -272,6 +280,7 @@ fun SettingsScreen(
                                         viewModel.openActiveTabInExternalApp(target.launchIntent, target.appLabel)
                                     }
                                 },
+                                zappedRules = zappedRules,
                                 modifier = Modifier.widthIn(max = SettingsMaxContentWidth)
                             )
                         }
@@ -308,7 +317,7 @@ fun SettingsScreen(
                                     subtitle = adblockSummary(
                                         settings = state.settings,
                                         formattedRules = formattedRules,
-                                        activeScripts = state.userscripts.count { it.enabled }
+                                        activeScripts = userscripts.count { it.enabled }
                                     ),
                                     icon = Icons.Rounded.Shield,
                                     onClick = { viewModel.setSettingsCategory(SettingsCategory.ADBLOCK_SCRIPTS) }
@@ -335,28 +344,28 @@ fun SettingsScreen(
                             SettingsSection(title = "Library") {
                                 SettingsNavigationRow(
                                     title = "Bookmarks",
-                                    subtitle = "${state.bookmarks.size} saved · Import or export Chrome HTML",
+                                    subtitle = "${bookmarks.size} saved · Import or export Chrome HTML",
                                     icon = Icons.Rounded.Bookmarks,
                                     onClick = { viewModel.setOverlay(BrowserOverlay.BOOKMARKS) }
                                 )
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                                 SettingsNavigationRow(
                                     title = "History",
-                                    subtitle = "${state.history.size} visited pages",
+                                    subtitle = "${history.size} visited pages",
                                     icon = Icons.Rounded.History,
                                     onClick = { viewModel.setOverlay(BrowserOverlay.HISTORY) }
                                 )
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                                 SettingsNavigationRow(
                                     title = "Downloads",
-                                    subtitle = "${state.downloads.size} downloads",
+                                    subtitle = "${downloads.size} downloads",
                                     icon = Icons.Rounded.Download,
                                     onClick = { viewModel.setOverlay(BrowserOverlay.DOWNLOADS) }
                                 )
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                                 SettingsNavigationRow(
                                     title = "Web Apps",
-                                    subtitle = "${state.webApps.size} installed · PWAs & shortcuts",
+                                    subtitle = "${webApps.size} installed · PWAs & shortcuts",
                                     icon = Icons.Rounded.Apps,
                                     onClick = { viewModel.setOverlay(BrowserOverlay.WEB_APPS) }
                                 )
@@ -385,7 +394,7 @@ fun SettingsScreen(
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                                 SettingsNavigationRow(
                                     title = "Synced Open Tabs",
-                                    subtitle = "${remoteTabGroups.size} devices · ${state.syncedRemoteTabs.size} open tabs",
+                                    subtitle = "${remoteTabGroups.size} devices · ${syncedRemoteTabs.size} open tabs",
                                     icon = Icons.Rounded.Devices,
                                     onClick = { viewModel.setOverlay(BrowserOverlay.SYNCED_TABS) }
                                 )
@@ -418,7 +427,14 @@ fun SettingsScreen(
                     }
 
                     SettingsCategory.ADBLOCK_SCRIPTS -> {
-                        adBlockScriptsSettingsItems(state = state, viewModel = viewModel)
+                        adBlockScriptsSettingsItems(
+                            state = state,
+                            viewModel = viewModel,
+                            enabledFilterListsCount = filterLists.count { it.enabled },
+                            zappedRulesCount = zappedRules.size,
+                            activeUserscriptsCount = userscripts.count { it.enabled },
+                            totalUserscriptsCount = userscripts.size
+                        )
                     }
 
                     SettingsCategory.SEARCH_GESTURES -> {

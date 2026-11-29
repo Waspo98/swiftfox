@@ -116,6 +116,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -143,6 +144,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import app.overbay.swiftfox.data.db.BookmarkEntity
+import app.overbay.swiftfox.data.db.HistoryEntity
 import app.overbay.swiftfox.data.prefs.DevicePosture
 import app.overbay.swiftfox.data.prefs.SiteMode
 import app.overbay.swiftfox.data.prefs.ToolbarPlacement
@@ -504,6 +507,8 @@ fun BrowserScreen(
         BrowserShellLayout(
             state = state,
             activeTabProgressFlow = viewModel.activeTabProgress,
+            bookmarksFlow = viewModel.bookmarksFlow,
+            historyFlow = viewModel.historyFlow,
             chromeHeights = collapseBridge.chromeHeights,
             toolbarCollapseProgressProvider = { collapseBridge.progressState.floatValue },
             pullToRefreshVisualState = pullToRefreshVisualState,
@@ -604,6 +609,17 @@ fun BrowserScreen(
                 }?.takeUnless { it.isDestroyed }
                 if (session != null) {
                     key(tab.id, tab.sessionRevision) {
+                        val binder = remember(tab.id, tab.sessionRevision, collapseBridge, pullToRefreshVisualState) {
+                            WebViewContainerBinder(
+                                collapseBridge = collapseBridge,
+                                pullToRefreshVisualState = pullToRefreshVisualState,
+                                collapseScope = collapseScope,
+                                isHideToolbarsEnabled = { currentHideToolbarsOnScroll },
+                                isForceExpandToolbars = { currentForceExpandToolbars },
+                                onReloadActiveTab = { viewModel.reloadActiveTab() },
+                                onAnimateCollapseTo = { target -> animateCollapseTo(target) }
+                            )
+                        }
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
@@ -616,14 +632,7 @@ fun BrowserScreen(
                             },
                             update = { webContainer ->
                                 if (session.isDestroyed) {
-                                    collapseBridge.detachContainer(webContainer)
-                                    webContainer.pullToRefreshEnabled = false
-                                    webContainer.clearGestureCallbacks()
-                                    (webContainer.getChildAt(0) as? SwiftfoxWebView)?.apply {
-                                        onScrollMetricsChanged = null
-                                        onDomPullToRefreshBlocked = null
-                                        translationY = 0f
-                                    }
+                                    binder.unbind(webContainer)
                                     webContainer.removeAllViews()
                                     return@AndroidView
                                 }
@@ -654,118 +663,10 @@ fun BrowserScreen(
                                     targetWebView.invalidate()
                                 }
                                 val isActiveTab = !isExiting && tab.id == currentActiveTabId
-                                if (isActiveTab) {
-                                    collapseBridge.attachActiveContainer(webContainer)
-                                    val progress = collapseBridge.renderedProgress
-                                    webContainer.updateChromeMetrics(
-                                        topBarHeightPx = collapseBridge.topBarHeightPx,
-                                        bottomBarHeightPx = collapseBridge.bottomBarHeightPx,
-                                        collapseProgress = progress,
-                                        expandedViewport = progress > 0.001f ||
-                                            (collapseBridge.isUserDragging && webContainer.isViewportExpanded)
-                                    )
-                                    webContainer.onPullToRefreshProgress = { pullPx, dragging ->
-                                        pullToRefreshVisualState.updatePull(pullPx, dragging)
-                                    }
-                                    webContainer.onPullToRefreshTrigger = {
-                                        pullToRefreshVisualState.triggerRefreshPulse()
-                                        viewModel.reloadActiveTab()
-                                    }
-                                    webContainer.onGestureStart = {
-                                        collapseBridge.isUserDragging = true
-                                        collapseBridge.snapJob?.cancel()
-                                        collapseBridge.cancelFlingWork()
-                                        collapseBridge.controller.onGestureStart()
-                                    }
-                                    webContainer.onGestureDragDelta = { rawDeltaY, wv ->
-                                        val consumed = collapseBridge.controller.onDragDelta(
-                                            rawDeltaY = rawDeltaY,
-                                            travelDistancePx = collapseBridge.effectiveTravelDistancePx(),
-                                            scrollRange = wv.verticalScrollRangePx,
-                                            scrollExtent = wv.verticalScrollExtentPx,
-                                            minScrollableOverflowPx = collapseBridge.minScrollableOverflowPx(),
-                                            enabled = currentHideToolbarsOnScroll,
-                                            forceExpanded = currentForceExpandToolbars
-                                        )
-                                        val next = collapseBridge.controller.collapseProgress
-                                        collapseBridge.applyProgress(
-                                            progress = next,
-                                            expandedViewport = webContainer.isViewportExpanded || next > 0.001f
-                                        )
-                                        consumed
-                                    }
-                                    webContainer.onGestureEnd = { velocityY, wv, handoffFling ->
-                                        collapseBridge.isUserDragging = false
-                                        val effectiveVelocityY = collapseBridge.controller.sanitizeSnapVelocity(
-                                            velocityY = velocityY,
-                                            minFlingVelocityPxPerSec = webContainer.minFlingVelocityPx
-                                        )
-                                        val target = collapseBridge.controller.resolveSnapTarget(
-                                            velocityY = effectiveVelocityY,
-                                            minFlingVelocityPxPerSec = webContainer.minFlingVelocityPx,
-                                            scrollY = wv.scrollY,
-                                            scrollRange = wv.verticalScrollRangePx,
-                                            scrollExtent = wv.verticalScrollExtentPx,
-                                            minScrollableOverflowPx = collapseBridge.minScrollableOverflowPx(),
-                                            enabled = currentHideToolbarsOnScroll,
-                                            forceExpanded = currentForceExpandToolbars,
-                                            webViewTranslatesWithTopBar = collapseBridge.hasTopBar
-                                        )
-                                        animateCollapseTo(target)
-                                        if (handoffFling && kotlin.math.abs(effectiveVelocityY) >= webContainer.minFlingVelocityPx) {
-                                            val flingVy = (-effectiveVelocityY).roundToInt()
-                                            val canScrollInFlingDirection = if (flingVy > 0) {
-                                                wv.canScrollVertically(1)
-                                            } else {
-                                                wv.scrollY > 0 && wv.canScrollVertically(-1)
-                                            }
-                                            if (canScrollInFlingDirection) {
-                                                wv.flingScroll(0, flingVy)
-                                            }
-                                        }
-                                    }
-                                    targetWebView.onDomPullToRefreshBlocked = {
-                                        webContainer.handleDomPullToRefreshBlocked()
-                                    }
-                                    targetWebView.onScrollMetricsChanged = { scrollY, deltaY, scrollRange, scrollExtent ->
-                                        collapseBridge.onFlingScrollMetrics(
-                                            host = webContainer,
-                                            scrollY = scrollY,
-                                            deltaY = deltaY,
-                                            scrollRange = scrollRange,
-                                            scrollExtent = scrollExtent,
-                                            enabled = currentHideToolbarsOnScroll,
-                                            forceExpanded = currentForceExpandToolbars,
-                                            isEnabledProvider = { currentHideToolbarsOnScroll },
-                                            isForceExpandedProvider = { currentForceExpandToolbars },
-                                            coroutineScope = collapseScope,
-                                            onAnimateCollapseTo = { target -> animateCollapseTo(target) }
-                                        )
-                                    }
-                                } else {
-                                    collapseBridge.detachContainer(webContainer)
-                                    webContainer.pullToRefreshEnabled = false
-                                    webContainer.clearGestureCallbacks()
-                                    targetWebView.onScrollMetricsChanged = null
-                                    targetWebView.onDomPullToRefreshBlocked = null
-                                    // Keep exiting tab aligned at its current top bar offset during slide-out
-                                    webContainer.updateChromeMetrics(
-                                        topBarHeightPx = collapseBridge.topBarHeightPx,
-                                        bottomBarHeightPx = collapseBridge.bottomBarHeightPx,
-                                        collapseProgress = 0f,
-                                        expandedViewport = false
-                                    )
-                                }
+                                binder.bind(webContainer, targetWebView, isActiveTab)
                             },
                             onRelease = { webContainer ->
-                                collapseBridge.detachContainer(webContainer)
-                                webContainer.pullToRefreshEnabled = false
-                                webContainer.clearGestureCallbacks()
-                                (webContainer.getChildAt(0) as? SwiftfoxWebView)?.apply {
-                                    onScrollMetricsChanged = null
-                                    onDomPullToRefreshBlocked = null
-                                    translationY = 0f
-                                }
+                                binder.unbind(webContainer)
                                 webContainer.removeAllViews()
                             }
                         )
@@ -844,6 +745,7 @@ fun BrowserScreen(
                 when (overlay) {
                 BrowserOverlay.TAB_SWITCHER -> {
                     val thumbnails by thumbnailsFlow.collectAsStateWithLifecycle()
+                    val syncedRemoteTabs by viewModel.syncedRemoteTabsFlow.collectAsStateWithLifecycle()
                     SpacesTabSwitcher(
                         state = state,
                         thumbnails = thumbnails,
@@ -860,6 +762,7 @@ fun BrowserScreen(
                             viewModel.deleteSpace(spaceId)
                         },
                         onOpenSyncedTabs = { viewModel.setOverlay(BrowserOverlay.SYNCED_TABS) },
+                        syncedRemoteTabs = syncedRemoteTabs,
                         itemCallbacks = workspaceItemCallbacks
                     )
                 }
@@ -880,8 +783,9 @@ fun BrowserScreen(
                     )
                 }
                 BrowserOverlay.BOOKMARKS -> {
+                    val bookmarks by viewModel.bookmarksFlow.collectAsStateWithLifecycle()
                     BookmarksOverlay(
-                        bookmarks = state.bookmarks,
+                        bookmarks = bookmarks,
                         onBack = { viewModel.navigateBackFromOverlay() },
                         onOpenUrl = { viewModel.navigateActiveTab(it) },
                         onDeleteBookmark = { viewModel.deleteBookmark(it) },
@@ -890,8 +794,9 @@ fun BrowserScreen(
                     )
                 }
                 BrowserOverlay.HISTORY -> {
+                    val history by viewModel.historyFlow.collectAsStateWithLifecycle()
                     HistoryOverlay(
-                        history = state.history,
+                        history = history,
                         onBack = { viewModel.navigateBackFromOverlay() },
                         onOpenUrl = { viewModel.navigateActiveTab(it) },
                         onDeleteEntry = { viewModel.deleteHistoryEntry(it) },
@@ -899,8 +804,9 @@ fun BrowserScreen(
                     )
                 }
                 BrowserOverlay.DOWNLOADS -> {
+                    val downloads by viewModel.downloadsFlow.collectAsStateWithLifecycle()
                     DownloadsOverlay(
-                        downloads = state.downloads,
+                        downloads = downloads,
                         onBack = { viewModel.navigateBackFromOverlay() },
                         onOpenDownload = { viewModel.openDownload(it) },
                         onDeleteDownload = { viewModel.deleteDownloadRecord(it) },
@@ -908,8 +814,9 @@ fun BrowserScreen(
                     )
                 }
                 BrowserOverlay.WEB_APPS -> {
+                    val webApps by viewModel.webAppsFlow.collectAsStateWithLifecycle()
                     WebAppsOverlay(
-                        webApps = state.webApps,
+                        webApps = webApps,
                         onBack = { viewModel.navigateBackFromOverlay() },
                         onLaunchWebApp = { viewModel.launchWebApp(it) },
                         onRepinWebApp = { viewModel.repinWebApp(it) },
@@ -927,8 +834,9 @@ fun BrowserScreen(
                     )
                 }
                 BrowserOverlay.FILTER_LISTS -> {
+                    val filterLists by viewModel.filterListsFlow.collectAsStateWithLifecycle()
                     FilterListsOverlay(
-                        filterLists = state.filterLists,
+                        filterLists = filterLists,
                         adblockStatus = state.adblockStatus,
                         isUpdating = state.isUpdatingFilterLists,
                         onBack = { viewModel.navigateBackFromOverlay() },
@@ -939,8 +847,9 @@ fun BrowserScreen(
                     )
                 }
                 BrowserOverlay.USERSCRIPTS -> {
+                    val userscripts by viewModel.userscriptsFlow.collectAsStateWithLifecycle()
                     UserscriptsOverlay(
-                        scripts = state.userscripts,
+                        scripts = userscripts,
                         onBack = { viewModel.navigateBackFromOverlay() },
                         onToggleScript = { id, enabled -> viewModel.toggleUserscript(id, enabled) },
                         onInstallFromUrl = { url -> viewModel.installUserscriptFromUrl(url) },
@@ -953,8 +862,9 @@ fun BrowserScreen(
                     )
                 }
                 BrowserOverlay.ZAPPED_RULES -> {
+                    val zappedRules by viewModel.zappedRulesFlow.collectAsStateWithLifecycle()
                     ZappedRulesOverlay(
-                        rules = state.zappedRules,
+                        rules = zappedRules,
                         onBack = { viewModel.navigateBackFromOverlay() },
                         onToggleRule = { id, enabled -> viewModel.toggleZappedRule(id, enabled) },
                         onDeleteRule = { id -> viewModel.deleteZappedRule(id) },
@@ -962,8 +872,12 @@ fun BrowserScreen(
                     )
                 }
                 BrowserOverlay.SYNC -> {
+                    val bookmarks by viewModel.bookmarksFlow.collectAsStateWithLifecycle()
+                    val syncedRemoteTabs by viewModel.syncedRemoteTabsFlow.collectAsStateWithLifecycle()
                     SyncOverlay(
                         state = state,
+                        bookmarksCount = bookmarks.size,
+                        syncedRemoteTabs = syncedRemoteTabs,
                         onBack = { viewModel.navigateBackFromOverlay() },
                         onSignIn = { viewModel.startMozillaSignIn() },
                         onPairQr = { viewModel.openQrPairing() },
@@ -981,8 +895,10 @@ fun BrowserScreen(
                     )
                 }
                 BrowserOverlay.SYNCED_TABS -> {
+                    val syncedRemoteTabs by viewModel.syncedRemoteTabsFlow.collectAsStateWithLifecycle()
                     SyncedTabsOverlay(
                         state = state,
+                        syncedRemoteTabs = syncedRemoteTabs,
                         onBack = { viewModel.navigateBackFromOverlay() },
                         onOpenUrl = { url -> viewModel.navigateActiveTab(url) },
                         onSyncNow = { viewModel.triggerManualSync() },
@@ -1118,11 +1034,12 @@ fun BrowserScreen(
         // Per-Site Rules & Overrides Sheet
         if (isSiteRulesVisible) {
             val siteRulesTab = activeTab
+            val zappedRules by viewModel.zappedRulesFlow.collectAsStateWithLifecycle()
             val host = remember(siteRulesTab.displayHost) {
                 OmniboxEngine.normalizeHost(siteRulesTab.displayHost)
             }
-            val persistentRulesForHost = remember(state.zappedRules, host) {
-                state.zappedRules.filter { it.host.equals(host, ignoreCase = true) }
+            val persistentRulesForHost = remember(zappedRules, host) {
+                zappedRules.filter { it.host.equals(host, ignoreCase = true) }
             }
             val privateHostRules = state.privateZappedRules[host]
             val rulesForHost = remember(siteRulesTab.isPrivate, persistentRulesForHost, privateHostRules) {
@@ -1254,9 +1171,10 @@ fun BrowserScreen(
 
         // Install PWA / Add to Home Screen Sheet
         state.installSheetCandidate?.let { candidate ->
-            val existingApp = remember(candidate.existingInstalledAppId, state.webApps) {
+            val webApps by viewModel.webAppsFlow.collectAsStateWithLifecycle()
+            val existingApp = remember(candidate.existingInstalledAppId, webApps) {
                 candidate.existingInstalledAppId?.let { id ->
-                    state.webApps.firstOrNull { it.id == id }
+                    webApps.firstOrNull { it.id == id }
                 }
             }
             WebAppInstallSheet(
@@ -1444,6 +1362,8 @@ internal fun BrowserShellLayout(
         onRemoveEssential = onRemoveEssential
     ),
     activeTabProgressFlow: StateFlow<Int>? = null,
+    bookmarksFlow: StateFlow<List<BookmarkEntity>>? = null,
+    historyFlow: StateFlow<List<HistoryEntity>>? = null,
     chromeHeights: ChromeBarHeights = remember { ChromeBarHeights() },
     toolbarCollapseProgressProvider: () -> Float = { 0f },
     pullToRefreshVisualState: PullToRefreshVisualState? = null,
@@ -1761,6 +1681,8 @@ internal fun BrowserShellLayout(
                                 onAddEssential = onAddEssential,
                                 onRemoveEssential = onRemoveEssential,
                                 onCloseTab = onCloseTab,
+                                bookmarksFlow = bookmarksFlow,
+                                historyFlow = historyFlow,
                                 itemCallbacks = itemCallbacks,
                                 addBottomNavInset = !hasBottomToolbar && !hideChrome,
                                 modifier = Modifier.insetByChromeHeights(chromeHeights)
@@ -2927,6 +2849,163 @@ private fun FindInPageBar(
             ) {
                 Icon(Icons.Rounded.Close, contentDescription = "Close find bar")
             }
+        }
+    }
+}
+
+private class WebViewContainerBinder(
+    private val collapseBridge: ToolbarCollapseBridge,
+    private val pullToRefreshVisualState: PullToRefreshVisualState,
+    private val collapseScope: CoroutineScope,
+    private val isHideToolbarsEnabled: () -> Boolean,
+    private val isForceExpandToolbars: () -> Boolean,
+    private val onReloadActiveTab: () -> Unit,
+    private val onAnimateCollapseTo: (Float) -> Unit
+) {
+    private var boundContainer: WebViewContainer? = null
+    private var boundWebView: SwiftfoxWebView? = null
+    private var boundActiveState: Boolean? = null
+
+    private val pullProgressCallback: (Float, Boolean) -> Unit = { pullPx, dragging ->
+        pullToRefreshVisualState.updatePull(pullPx, dragging)
+    }
+    private val pullTriggerCallback: () -> Unit = {
+        pullToRefreshVisualState.triggerRefreshPulse()
+        onReloadActiveTab()
+    }
+    private val gestureStartCallback: () -> Unit = {
+        collapseBridge.isUserDragging = true
+        collapseBridge.snapJob?.cancel()
+        collapseBridge.cancelFlingWork()
+        collapseBridge.controller.onGestureStart()
+    }
+    private val gestureDragDeltaCallback: (Float, SwiftfoxWebView) -> Float = { rawDeltaY, wv ->
+        val consumed = collapseBridge.controller.onDragDelta(
+            rawDeltaY = rawDeltaY,
+            travelDistancePx = collapseBridge.effectiveTravelDistancePx(),
+            scrollRange = wv.verticalScrollRangePx,
+            scrollExtent = wv.verticalScrollExtentPx,
+            minScrollableOverflowPx = collapseBridge.minScrollableOverflowPx(),
+            enabled = isHideToolbarsEnabled(),
+            forceExpanded = isForceExpandToolbars()
+        )
+        val next = collapseBridge.controller.collapseProgress
+        val host = boundContainer
+        collapseBridge.applyProgress(
+            progress = next,
+            expandedViewport = (host?.isViewportExpanded == true) || next > 0.001f
+        )
+        consumed
+    }
+    private val gestureEndCallback: (Float, SwiftfoxWebView, Boolean) -> Unit = { velocityY, wv, handoffFling ->
+        collapseBridge.isUserDragging = false
+        val minFling = boundContainer?.minFlingVelocityPx ?: 0f
+        val effectiveVelocityY = collapseBridge.controller.sanitizeSnapVelocity(
+            velocityY = velocityY,
+            minFlingVelocityPxPerSec = minFling
+        )
+        val target = collapseBridge.controller.resolveSnapTarget(
+            velocityY = effectiveVelocityY,
+            minFlingVelocityPxPerSec = minFling,
+            scrollY = wv.scrollY,
+            scrollRange = wv.verticalScrollRangePx,
+            scrollExtent = wv.verticalScrollExtentPx,
+            minScrollableOverflowPx = collapseBridge.minScrollableOverflowPx(),
+            enabled = isHideToolbarsEnabled(),
+            forceExpanded = isForceExpandToolbars(),
+            webViewTranslatesWithTopBar = collapseBridge.hasTopBar
+        )
+        onAnimateCollapseTo(target)
+        if (handoffFling && kotlin.math.abs(effectiveVelocityY) >= minFling) {
+            val flingVy = (-effectiveVelocityY).roundToInt()
+            val canScrollInFlingDirection = if (flingVy > 0) {
+                wv.canScrollVertically(1)
+            } else {
+                wv.scrollY > 0 && wv.canScrollVertically(-1)
+            }
+            if (canScrollInFlingDirection) {
+                wv.flingScroll(0, flingVy)
+            }
+        }
+    }
+    private val domPullBlockedCallback: () -> Unit = {
+        boundContainer?.handleDomPullToRefreshBlocked()
+    }
+    private val scrollMetricsCallback: (Int, Int, Int, Int) -> Unit = { scrollY, deltaY, scrollRange, scrollExtent ->
+        val host = boundContainer
+        if (host != null) {
+            collapseBridge.onFlingScrollMetrics(
+                host = host,
+                scrollY = scrollY,
+                deltaY = deltaY,
+                scrollRange = scrollRange,
+                scrollExtent = scrollExtent,
+                enabled = isHideToolbarsEnabled(),
+                forceExpanded = isForceExpandToolbars(),
+                isEnabledProvider = isHideToolbarsEnabled,
+                isForceExpandedProvider = isForceExpandToolbars,
+                coroutineScope = collapseScope,
+                onAnimateCollapseTo = onAnimateCollapseTo
+            )
+        }
+    }
+
+    fun bind(webContainer: WebViewContainer, targetWebView: SwiftfoxWebView, isActiveTab: Boolean) {
+        val targetChanged = boundContainer !== webContainer ||
+            boundWebView !== targetWebView ||
+            boundActiveState != isActiveTab
+
+        boundContainer = webContainer
+        boundWebView = targetWebView
+        boundActiveState = isActiveTab
+
+        if (isActiveTab) {
+            collapseBridge.attachActiveContainer(webContainer)
+            val progress = collapseBridge.renderedProgress
+            webContainer.updateChromeMetrics(
+                topBarHeightPx = collapseBridge.topBarHeightPx,
+                bottomBarHeightPx = collapseBridge.bottomBarHeightPx,
+                collapseProgress = progress,
+                expandedViewport = progress > 0.001f ||
+                    (collapseBridge.isUserDragging && webContainer.isViewportExpanded)
+            )
+            if (targetChanged) {
+                webContainer.onPullToRefreshProgress = pullProgressCallback
+                webContainer.onPullToRefreshTrigger = pullTriggerCallback
+                webContainer.onGestureStart = gestureStartCallback
+                webContainer.onGestureDragDelta = gestureDragDeltaCallback
+                webContainer.onGestureEnd = gestureEndCallback
+                targetWebView.onDomPullToRefreshBlocked = domPullBlockedCallback
+                targetWebView.onScrollMetricsChanged = scrollMetricsCallback
+            }
+        } else if (targetChanged) {
+            collapseBridge.detachContainer(webContainer)
+            webContainer.pullToRefreshEnabled = false
+            webContainer.clearGestureCallbacks()
+            targetWebView.onScrollMetricsChanged = null
+            targetWebView.onDomPullToRefreshBlocked = null
+            webContainer.updateChromeMetrics(
+                topBarHeightPx = collapseBridge.topBarHeightPx,
+                bottomBarHeightPx = collapseBridge.bottomBarHeightPx,
+                collapseProgress = 0f,
+                expandedViewport = false
+            )
+        }
+    }
+
+    fun unbind(webContainer: WebViewContainer) {
+        collapseBridge.detachContainer(webContainer)
+        webContainer.pullToRefreshEnabled = false
+        webContainer.clearGestureCallbacks()
+        (webContainer.getChildAt(0) as? SwiftfoxWebView)?.apply {
+            onScrollMetricsChanged = null
+            onDomPullToRefreshBlocked = null
+            translationY = 0f
+        }
+        if (boundContainer === webContainer) {
+            boundContainer = null
+            boundWebView = null
+            boundActiveState = null
         }
     }
 }

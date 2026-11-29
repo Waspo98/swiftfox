@@ -2,6 +2,7 @@ package app.overbay.swiftfox
 
 import app.overbay.swiftfox.data.db.BookmarkEntity
 import app.overbay.swiftfox.data.db.HistoryEntity
+import app.overbay.swiftfox.data.db.SyncedRemoteTabEntity
 import app.overbay.swiftfox.data.prefs.BrowserSettings
 import app.overbay.swiftfox.features.omnibox.TopDomainsRepository
 import app.overbay.swiftfox.features.sync.MozillaSyncCoordinator
@@ -122,5 +123,33 @@ class OmniboxStateHolderTest {
         assertTrue(holder.state.value.focusVersion > 1L)
         holder.applyExternalQuery("!gh ")
         assertTrue(holder.state.value.externalQueryVersion > 1L)
+    }
+
+    @Test
+    fun syncedRemoteTabsSurvivePostDebounceRefinedAutocomplete() = runTest {
+        val remoteTabs = listOf(
+            SyncedRemoteTabEntity(
+                id = "rt1",
+                deviceId = "dev-desktop",
+                deviceName = "Zen Desktop",
+                title = "Ars Technica",
+                url = "https://arstechnica.com/"
+            )
+        )
+        val holder = OmniboxStateHolder(
+            scope = backgroundScope,
+            backend = fakeBackend(),
+            topDomainsRepository = TopDomainsRepository.fromLines(emptySequence()),
+            browserStateProvider = { BrowserUiState(settings = BrowserSettings(searchSuggestionsEnabled = false)) },
+            syncedRemoteTabsProvider = { remoteTabs }
+        )
+
+        holder.onFocused(initialText = "", effectiveScope = null)
+        holder.onQueryChanged("arst")
+        assertEquals("https://arstechnica.com/", holder.state.value.inlineAutocomplete?.targetUrl)
+
+        advanceTimeBy(150)
+        advanceUntilIdle()
+        assertEquals("https://arstechnica.com/", holder.state.value.inlineAutocomplete?.targetUrl)
     }
 }

@@ -100,6 +100,8 @@ object OmniboxScopedSuggestions {
         scope: OmniboxSearchScope,
         query: String,
         state: BrowserUiState,
+        bookmarks: List<BookmarkEntity> = emptyList(),
+        history: List<HistoryEntity> = emptyList(),
         searchBookmarksByPrefix: suspend (String, Int) -> List<BookmarkEntity>,
         searchBookmarks: suspend (String, Int) -> List<BookmarkEntity>,
         searchHistoryByPrefix: suspend (String, Int) -> List<HistoryEntity>,
@@ -111,7 +113,7 @@ object OmniboxScopedSuggestions {
         return when (scope) {
             OmniboxSearchScope.Bookmarks -> {
                 val matches = if (trimmed.isEmpty()) {
-                    state.bookmarks.take(12)
+                    bookmarks.take(12)
                 } else {
                     val hostPrefix = OmniboxEngine.extractRawHostPrefixForDbQuery(query)
                     val dbPrefix = if (hostPrefix != null) {
@@ -145,7 +147,7 @@ object OmniboxScopedSuggestions {
                 if (inPrivate) return emptyList()
                 val results = mutableListOf<OmniboxSuggestion>()
                 if (trimmed.isEmpty()) {
-                    state.history.take(15).forEach { h ->
+                    history.take(15).forEach { h ->
                         results += OmniboxSuggestion(
                             id = "hist_${h.url}",
                             title = h.title,

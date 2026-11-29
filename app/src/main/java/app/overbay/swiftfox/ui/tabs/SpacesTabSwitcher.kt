@@ -90,6 +90,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import app.overbay.swiftfox.data.db.EssentialEntity
 import app.overbay.swiftfox.data.db.SpaceEntity
+import app.overbay.swiftfox.data.db.SyncedRemoteTabEntity
 import app.overbay.swiftfox.data.db.ZenPinnedItemEntity
 import app.overbay.swiftfox.data.prefs.SiteMode
 import app.overbay.swiftfox.ui.browser.BrowserTabUi
@@ -131,6 +132,7 @@ fun SpacesTabSwitcher(
     onCreateSpace: (String, String) -> Unit,
     onDeleteSpace: (String) -> Unit = {},
     onOpenSyncedTabs: () -> Unit = {},
+    syncedRemoteTabs: List<SyncedRemoteTabEntity> = emptyList(),
     itemCallbacks: WorkspaceItemCallbacks = WorkspaceItemCallbacks(onDeleteSpace = onDeleteSpace)
 ) {
     var showCreateSpaceDialog by remember { mutableStateOf(false) }
@@ -262,7 +264,7 @@ fun SpacesTabSwitcher(
                 Surface(
                     onClick = onOpenSyncedTabs,
                     shape = RoundedCornerShape(18.dp),
-                    color = if (state.syncedRemoteTabs.isNotEmpty()) {
+                    color = if (syncedRemoteTabs.isNotEmpty()) {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
                         Color.Transparent
@@ -277,16 +279,16 @@ fun SpacesTabSwitcher(
                         Icon(
                             imageVector = Icons.Rounded.Devices,
                             contentDescription = "Synced open tabs",
-                            tint = if (state.syncedRemoteTabs.isNotEmpty()) {
+                            tint = if (syncedRemoteTabs.isNotEmpty()) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
                             modifier = Modifier.size(20.dp)
                         )
-                        if (state.syncedRemoteTabs.isNotEmpty()) {
+                        if (syncedRemoteTabs.isNotEmpty()) {
                             Text(
-                                text = "${state.syncedRemoteTabs.size}",
+                                text = "${syncedRemoteTabs.size}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )

@@ -3,6 +3,7 @@ package app.overbay.swiftfox.ui.browser
 import app.overbay.swiftfox.data.db.BookmarkEntity
 import app.overbay.swiftfox.data.db.HistoryEntity
 import app.overbay.swiftfox.data.db.SwiftfoxDatabase
+import app.overbay.swiftfox.data.db.SyncedRemoteTabEntity
 import app.overbay.swiftfox.features.omnibox.InlineUrlAutocomplete
 import app.overbay.swiftfox.features.omnibox.OmniboxCandidateBuilder
 import app.overbay.swiftfox.features.omnibox.OmniboxEngine
@@ -51,14 +52,20 @@ internal class OmniboxStateHolder(
     private val scope: CoroutineScope,
     private val backend: OmniboxSuggestionBackend,
     private val topDomainsRepository: TopDomainsRepository,
-    private val browserStateProvider: () -> BrowserUiState
+    private val browserStateProvider: () -> BrowserUiState,
+    private val bookmarksProvider: () -> List<BookmarkEntity> = { emptyList() },
+    private val historyProvider: () -> List<HistoryEntity> = { emptyList() },
+    private val syncedRemoteTabsProvider: () -> List<SyncedRemoteTabEntity> = { emptyList() }
 ) {
     constructor(
         scope: CoroutineScope,
         db: SwiftfoxDatabase,
         topDomainsRepository: TopDomainsRepository,
         syncCoordinator: MozillaSyncCoordinator,
-        browserStateProvider: () -> BrowserUiState
+        browserStateProvider: () -> BrowserUiState,
+        bookmarksProvider: () -> List<BookmarkEntity> = { emptyList() },
+        historyProvider: () -> List<HistoryEntity> = { emptyList() },
+        syncedRemoteTabsProvider: () -> List<SyncedRemoteTabEntity> = { emptyList() }
     ) : this(
         scope = scope,
         backend = object : OmniboxSuggestionBackend {
@@ -78,7 +85,10 @@ internal class OmniboxStateHolder(
                 syncCoordinator.querySyncedHistoryForOmnibox(query, limit = limit)
         },
         topDomainsRepository = topDomainsRepository,
-        browserStateProvider = browserStateProvider
+        browserStateProvider = browserStateProvider,
+        bookmarksProvider = bookmarksProvider,
+        historyProvider = historyProvider,
+        syncedRemoteTabsProvider = syncedRemoteTabsProvider
     )
     private val _state = MutableStateFlow(OmniboxUiState())
     val state: StateFlow<OmniboxUiState> = _state.asStateFlow()
@@ -214,6 +224,8 @@ internal class OmniboxStateHolder(
         scope = searchScope,
         query = query,
         state = browserState,
+        bookmarks = bookmarksProvider(),
+        history = historyProvider(),
         searchBookmarksByPrefix = backend::searchBookmarksByPrefix,
         searchBookmarks = backend::searchBookmarks,
         searchHistoryByPrefix = backend::searchHistoryByPrefix,
@@ -236,6 +248,9 @@ internal class OmniboxStateHolder(
         val instantAutocomplete = if (activeScope == null) {
             val instantCandidates = OmniboxCandidateBuilder.buildInMemoryCandidates(
                 state = browserSnapshot,
+                bookmarks = bookmarksProvider(),
+                history = historyProvider(),
+                syncedRemoteTabs = syncedRemoteTabsProvider(),
                 maxBookmarksAndHistory = 80
             ) + topDomainsRepository.findPrefixCandidates(query)
             OmniboxEngine.findInlineAutocomplete(
@@ -339,8 +354,7 @@ internal class OmniboxStateHolder(
             }
 
             if (trimmed.isEmpty()) {
-                val bState = browserStateProvider()
-                bState.bookmarks.take(3).forEach { bm ->
+                bookmarksProvider().take(3).forEach { bm ->
                     results += OmniboxSuggestion(
                         id = "bm_${bm.id}",
                         title = bm.title,
@@ -350,7 +364,7 @@ internal class OmniboxStateHolder(
                     )
                 }
                 if (!inPrivate) {
-                    bState.history.take(4).forEach { h ->
+                    historyProvider().take(4).forEach { h ->
                         if (results.none { it.targetUrl == h.url }) {
                             results += OmniboxSuggestion(
                                 id = "hist_${h.url}",
@@ -479,9 +493,19 @@ internal class OmniboxStateHolder(
             }
 
             val stateSnapshot = browserStateProvider()
+            val bookmarksSnapshot = bookmarksProvider()
+            val historySnapshot = historyProvider()
+            val remoteTabsSnapshot = syncedRemoteTabsProvider()
             val (allAutocompleteCandidates, refinedAutocomplete) = withContext(Dispatchers.Default) {
                 val allCandidates = buildList {
-                    addAll(OmniboxCandidateBuilder.buildInMemoryCandidates(stateSnapshot))
+                    addAll(
+                        OmniboxCandidateBuilder.buildInMemoryCandidates(
+                            state = stateSnapshot,
+                            bookmarks = bookmarksSnapshot,
+                            history = historySnapshot,
+                            syncedRemoteTabs = remoteTabsSnapshot
+                        )
+                    )
                     addAll(OmniboxCandidateBuilder.fromBookmarks(combinedBookmarks))
                     addAll(OmniboxCandidateBuilder.fromHistory(combinedHistory))
                     addAll(OmniboxCandidateBuilder.fromPlacesMatches(placesMatches))

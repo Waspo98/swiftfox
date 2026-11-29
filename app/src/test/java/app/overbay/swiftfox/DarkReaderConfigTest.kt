@@ -380,5 +380,19 @@ class DarkReaderConfigTest {
         )
         assertTrue(assembledSubframe.contains("sfIsForegroundSvgFill"))
         assertTrue(assembledSubframe.contains("data-darkreader-inline-attr-fill"))
+
+        // Main-frame bootstrap factory defers Dark Reader evaluation into lazy ensureDarkReader()
+        val bridgeJs = listOf(
+            File("src/main/assets/js/darkreader_bridge.js"),
+            File("app/src/main/assets/js/darkreader_bridge.js")
+        ).first { it.exists() }.readText(Charsets.UTF_8)
+        val mainFactory = injector.assembleMainFrameBootstrapFactory(
+            drJs,
+            amoledFile.readText(Charsets.UTF_8),
+            bridgeJs
+        )
+        assertTrue(mainFactory.contains("var ensureDarkReader=function()"))
+        assertTrue(mainFactory.contains("(rk,bt,createAmoled,ensureDarkReader);"))
+        assertTrue(bridgeJs.contains("function resolveDarkReader(allowLazyInit)"))
     }
 }

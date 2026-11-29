@@ -22,11 +22,13 @@ import app.overbay.swiftfox.SwiftfoxApp
 import app.overbay.swiftfox.data.db.BookmarkEntity
 import app.overbay.swiftfox.data.db.DownloadRecordEntity
 import app.overbay.swiftfox.data.db.EssentialEntity
+import app.overbay.swiftfox.data.db.FilterListEntity
 import app.overbay.swiftfox.data.db.HistoryEntity
 import app.overbay.swiftfox.data.db.PinnedFolderEntity
 import app.overbay.swiftfox.data.db.SiteOverrideEntity
 import app.overbay.swiftfox.data.db.SpaceEntity
 import app.overbay.swiftfox.data.db.SwiftfoxDatabase
+import app.overbay.swiftfox.data.db.SyncedRemoteTabEntity
 import app.overbay.swiftfox.data.db.TabEntity
 import app.overbay.swiftfox.data.db.UserscriptEntity
 import app.overbay.swiftfox.data.db.WebAppEntity
@@ -125,12 +127,39 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     )
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
 
+    private val _bookmarks = MutableStateFlow<List<BookmarkEntity>>(emptyList())
+    val bookmarksFlow: StateFlow<List<BookmarkEntity>> = _bookmarks.asStateFlow()
+
+    private val _history = MutableStateFlow<List<HistoryEntity>>(emptyList())
+    val historyFlow: StateFlow<List<HistoryEntity>> = _history.asStateFlow()
+
+    private val _downloads = MutableStateFlow<List<DownloadRecordEntity>>(emptyList())
+    val downloadsFlow: StateFlow<List<DownloadRecordEntity>> = _downloads.asStateFlow()
+
+    private val _filterLists = MutableStateFlow<List<FilterListEntity>>(emptyList())
+    val filterListsFlow: StateFlow<List<FilterListEntity>> = _filterLists.asStateFlow()
+
+    private val _zappedRules = MutableStateFlow<List<ZappedRuleEntity>>(emptyList())
+    val zappedRulesFlow: StateFlow<List<ZappedRuleEntity>> = _zappedRules.asStateFlow()
+
+    private val _userscripts = MutableStateFlow<List<UserscriptEntity>>(emptyList())
+    val userscriptsFlow: StateFlow<List<UserscriptEntity>> = _userscripts.asStateFlow()
+
+    private val _syncedRemoteTabs = MutableStateFlow<List<SyncedRemoteTabEntity>>(emptyList())
+    val syncedRemoteTabsFlow: StateFlow<List<SyncedRemoteTabEntity>> = _syncedRemoteTabs.asStateFlow()
+
+    private val _webApps = MutableStateFlow<List<WebAppEntity>>(emptyList())
+    val webAppsFlow: StateFlow<List<WebAppEntity>> = _webApps.asStateFlow()
+
     private val omniboxHolder = OmniboxStateHolder(
         scope = viewModelScope,
         db = db,
         topDomainsRepository = app.topDomainsRepository,
         syncCoordinator = app.mozillaSyncCoordinator,
-        browserStateProvider = { _uiState.value }
+        browserStateProvider = { _uiState.value },
+        bookmarksProvider = { _bookmarks.value },
+        historyProvider = { _history.value },
+        syncedRemoteTabsProvider = { _syncedRemoteTabs.value }
     )
     val omniboxState: StateFlow<OmniboxUiState> = omniboxHolder.state
 
@@ -158,6 +187,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private var readerExtractJob: Job? = null
     private var subframeDarkWarmupJob: Job? = null
+    private var thumbnailHydrationJob: Job? = null
+    private var cachedNormalPrepaintConfig: GlobalPrepaintDarkConfig? = null
+    private var cachedNormalPrepaintScript: String = ""
+    private var cachedPrivatePrepaintConfig: GlobalPrepaintDarkConfig? = null
+    private var cachedPrivatePrepaintScript: String = ""
     private val readerRequestCounter = AtomicLong(0L)
     private val incomingIntentLock = Any()
     private var initialTabsLoaded = false
@@ -838,7 +872,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         override fun onRenderProcessGone(tabId: String, didCrash: Boolean) {
             viewModelScope.launch(Dispatchers.Main) {
-                pool.evictCrashedSession(tabId)
+                pool.evictCrashedSession(tabId, didCrash = didCrash)
                 app.userscriptBridge.cancelCallsForTab(tabId)
                 progressByTab[tabId] = 0
                 pageStartedInjectJobByTab.remove(tabId)?.cancel()
@@ -1496,7 +1530,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         viewModelScope.launch {
             db.filterListDao().observeAll().distinctUntilChanged().collectLatest { lists ->
-                _uiState.update { it.copy(filterLists = lists) }
+                _filterLists.value = lists
             }
         }
 
@@ -1506,7 +1540,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     .asSequence()
                     .filter { it.enabled }
                     .groupBy { OmniboxEngine.normalizeHost(it.host) }
-                _uiState.update { it.copy(zappedRules = rules) }
+                _zappedRules.value = rules
             }
         }
 
@@ -1515,7 +1549,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 .distinctUntilChanged()
                 .map { summaries -> summaries.map { it.toMetadataEntity() } }
                 .collectLatest { scripts ->
-                    _uiState.update { it.copy(userscripts = scripts) }
+                    _userscripts.value = scripts
                 }
         }
 
@@ -1622,45 +1656,48 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         viewModelScope.launch {
             db.bookmarkDao().observeAll().distinctUntilChanged().collectLatest { bookmarks ->
+                _bookmarks.value = bookmarks
                 val urlSet = if (bookmarks.isEmpty()) {
                     emptySet()
                 } else {
                     bookmarks.mapTo(HashSet(bookmarks.size * 2)) { it.url }
                 }
-                _uiState.update { it.copy(bookmarks = bookmarks, bookmarkedUrls = urlSet) }
+                if (_uiState.value.bookmarkedUrls != urlSet) {
+                    _uiState.update { it.copy(bookmarkedUrls = urlSet) }
+                }
             }
         }
 
         viewModelScope.launch {
             db.historyDao().observeRecent(200).distinctUntilChanged().collectLatest { history ->
-                _uiState.update { it.copy(history = history) }
+                _history.value = history
             }
         }
 
         viewModelScope.launch {
             db.downloadRecordDao().observeAll().distinctUntilChanged().collectLatest { downloads ->
-                _uiState.update { it.copy(downloads = downloads) }
+                _downloads.value = downloads
             }
         }
 
         viewModelScope.launch {
             app.webAppRepository.observeAll().distinctUntilChanged().collectLatest { apps ->
+                _webApps.value = apps
                 val byUrl = apps.associateBy { it.startUrl }
                 _uiState.update { state ->
-                    val updatedCandidates = if (state.pwaCandidatesByTab.isEmpty()) {
-                        state.pwaCandidatesByTab
-                    } else {
-                        state.pwaCandidatesByTab.mapValues { (_, cand) ->
-                            val matchedId = (byUrl[cand.startUrl] ?: byUrl[cand.pageUrl])?.id
-                            if (cand.existingInstalledAppId != matchedId) {
-                                cand.copy(existingInstalledAppId = matchedId)
-                            } else {
-                                cand
-                            }
+                    if (state.pwaCandidatesByTab.isEmpty()) return@update state
+                    var anyChanged = false
+                    val updatedCandidates = state.pwaCandidatesByTab.mapValues { (_, cand) ->
+                        val matchedId = (byUrl[cand.startUrl] ?: byUrl[cand.pageUrl])?.id
+                        if (cand.existingInstalledAppId != matchedId) {
+                            anyChanged = true
+                            cand.copy(existingInstalledAppId = matchedId)
+                        } else {
+                            cand
                         }
                     }
+                    if (!anyChanged) return@update state
                     state.copy(
-                        webApps = apps,
                         pwaCandidatesByTab = updatedCandidates,
                         tabs = state.tabs.map { tab ->
                             val cand = updatedCandidates[tab.id]
@@ -1699,7 +1736,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         viewModelScope.launch {
             db.syncedRemoteTabDao().observeAll().distinctUntilChanged().collectLatest { remoteTabs ->
-                _uiState.update { it.copy(syncedRemoteTabs = remoteTabs) }
+                _syncedRemoteTabs.value = remoteTabs
+            }
+        }
+
+        viewModelScope.launch {
+            _uiState.map { state ->
+                state.tabs.asSequence()
+                    .filter { !it.isPrivate && (it.isPinned || it.isBoundWorkspaceTab) }
+                    .mapTo(HashSet()) { it.id }
+            }.distinctUntilChanged().collectLatest { pinnedIds ->
+                pool.updatePinnedOrEssentialIds(pinnedIds)
             }
         }
 
@@ -1894,6 +1941,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
                 syncActiveTabProgressAndBlocked()
                 runAutoClearStaleTabsIfNeeded()
+                val liveNormalIds = _uiState.value.tabs.asSequence()
+                    .filter { !it.isPrivate }
+                    .mapTo(HashSet()) { it.id }
+                pool.pruneDiskOrphans(liveNormalIds)
                 app.mozillaSyncCoordinator.syncSwiftfoxAndZenOnForegroundIfDue()
             }
         }
@@ -2004,7 +2055,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         )
         val (initialDarkSurface, initialAmoledSurface) = resolveWebSurfaceDarkColors(initialDarkState)
         val initialPrepaintConfig = buildGlobalPrepaintDarkConfig(tab.isPrivate)
-        val initialPrepaintScript = ScriptInjector.buildGlobalPrepaintDarkScript(initialPrepaintConfig)
+        val initialPrepaintScript = getCachedPrepaintDarkScript(tab.isPrivate, initialPrepaintConfig)
         val initialSubframeDarkEnabled = shouldEnableSubframeDarkRuntime(initialPrepaintConfig)
         val subframeRuntimeReady = app.darkReaderInjector.isSubframeRuntimeWarmed
         if (initialSubframeDarkEnabled && !subframeRuntimeReady) {
@@ -2130,6 +2181,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _uiState.value.activeTabId?.let { prevId ->
                 touchTabLastAccessed(prevId)
                 pool.getExisting(prevId)?.clearFindMatches()
+                if (_uiState.value.tabs.firstOrNull { it.id == prevId }?.isStartPage == false) {
+                    captureThumbnailFor(prevId)
+                }
+                pool.snapshotSessionState(prevId)
             }
         }
         val currentState = _uiState.value
@@ -2276,11 +2331,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val previousActive = _uiState.value.activeTabId
         if (previousActive != null && previousActive != tabId) {
             touchTabLastAccessed(previousActive)
+            val prevTab = _uiState.value.tabs.firstOrNull { it.id == previousActive }
             val prevSession = pool.getExisting(previousActive)
             prevSession?.clearFindMatches()
             if (_uiState.value.zapper.isActive && prevSession != null) {
                 prevSession.evaluateJavascript(app.zapperController.buildStopScript(prevSession.tokens.zapperKey))
             }
+            if (prevTab != null && !prevTab.isStartPage) {
+                captureThumbnailFor(previousActive)
+            }
+            pool.snapshotSessionState(previousActive)
         }
         val target = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         val wasUnloaded = target.isUnloaded
@@ -4302,7 +4362,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             state.pinnedFolders.any { it.customIcon == oldSpec } ||
             state.tabs.any { it.customIcon == oldSpec } ||
             state.zenPinnedItems.any { it.customIcon == oldSpec } ||
-            state.webApps.any { it.customIcon == oldSpec } ||
+            _webApps.value.any { it.customIcon == oldSpec } ||
             state.recentlyClosedTab?.customIcon == oldSpec ||
             state.recentlyAutoClearedTabs?.allCustomIcons?.contains(oldSpec) == true
         if (!stillReferenced) {
@@ -4669,13 +4729,51 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         if (overlay == BrowserOverlay.TAB_SWITCHER) {
             val snap = _uiState.value
-            snap.activeTabId?.let { captureThumbnailFor(it) }
-            val currentThumbs = _thumbnails.value.bitmaps
-            snap.tabSwitcherTabs.forEach { tab ->
-                if (!tab.isUnloaded && !tab.isStartPage && tab.id != snap.activeTabId && tab.id !in currentThumbs) {
-                    captureThumbnailFor(tab.id)
+            snap.activeTabId?.let { activeId ->
+                if (snap.tabs.firstOrNull { it.id == activeId }?.isStartPage == false) {
+                    captureThumbnailFor(activeId)
                 }
             }
+            thumbnailHydrationJob?.cancel()
+            thumbnailHydrationJob = viewModelScope.launch(Dispatchers.Main) {
+                val missingTabs = snap.tabSwitcherTabs.filter { tab ->
+                    !tab.isUnloaded &&
+                        !tab.isStartPage &&
+                        tab.id != snap.activeTabId &&
+                        tab.id !in _thumbnails.value.bitmaps
+                }
+                if (missingTabs.isEmpty()) return@launch
+                // Hydrate hibernated tabs asynchronously from disk first (never racing with live captures).
+                missingTabs.forEach { tab ->
+                    if (!tab.isPrivate && pool.getExisting(tab.id) == null) {
+                        pool.loadThumbnailFromDiskAsync(tab.id, isPrivate = false) { bmp ->
+                            _thumbnails.update { current ->
+                                if (current.bitmaps[tab.id] === bmp) current
+                                else current.copy(bitmaps = current.bitmaps + (tab.id to bmp))
+                            }
+                        }
+                    }
+                }
+                for (tab in missingTabs) {
+                    if (_uiState.value.activeOverlay != BrowserOverlay.TAB_SWITCHER) break
+                    if (tab.id in _thumbnails.value.bitmaps) continue
+                    if (pool.getExisting(tab.id) != null) {
+                        val captured = pool.captureAndStoreThumbnail(tab.id)
+                        if (!captured && !tab.isPrivate) {
+                            pool.loadThumbnailFromDiskAsync(tab.id, isPrivate = false) { bmp ->
+                                _thumbnails.update { current ->
+                                    if (current.bitmaps[tab.id] === bmp) current
+                                    else current.copy(bitmaps = current.bitmaps + (tab.id to bmp))
+                                }
+                            }
+                        }
+                        delay(20)
+                    }
+                }
+            }
+        } else {
+            thumbnailHydrationJob?.cancel()
+            thumbnailHydrationJob = null
         }
         if (overlay == BrowserOverlay.DOWNLOADS) {
             viewModelScope.launch { app.downloadCoordinator.refreshAllStatuses() }
@@ -4797,7 +4895,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         val existingCandidate = state.pwaCandidatesByTab[active.id]
         if (existingCandidate != null) {
-            val matchedApp = state.webApps.firstOrNull {
+            val matchedApp = _webApps.value.firstOrNull {
                 it.startUrl == existingCandidate.startUrl || it.startUrl == active.url
             }
             _uiState.update {
@@ -4816,7 +4914,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val fallbackName = active.title.trim()
             .takeUnless { it.isBlank() || it.equals("New Tab", ignoreCase = true) }
             ?: active.displayHost.ifBlank { "Web App" }
-        val existingApp = state.webApps.firstOrNull { it.startUrl == active.url }
+        val existingApp = _webApps.value.firstOrNull { it.startUrl == active.url }
         val fallback = PageInstallCandidate(
             pageUrl = active.url,
             pageTitle = active.title,
@@ -5326,7 +5424,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleZappedRule(id: String, enabled: Boolean) {
         viewModelScope.launch {
-            val current = _uiState.value.zappedRules.firstOrNull { it.id == id } ?: return@launch
+            val current = _zappedRules.value.firstOrNull { it.id == id } ?: return@launch
             db.zappedRuleDao().upsert(current.copy(enabled = enabled))
             app.mozillaSyncCoordinator.scheduleSwiftfoxPush()
             pool.clearAllDocumentStartScripts()
@@ -5360,7 +5458,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         viewModelScope.launch {
-            val host = _uiState.value.zappedRules.firstOrNull { it.id == id }?.host
+            val host = _zappedRules.value.firstOrNull { it.id == id }?.host
             db.zappedRuleDao().deleteById(id)
             app.mozillaSyncCoordinator.scheduleSwiftfoxPush()
             pool.clearAllDocumentStartScripts()
@@ -5626,7 +5724,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun deleteBookmark(id: String) {
         viewModelScope.launch {
             val existing = db.bookmarkDao().findById(id)
-                ?: _uiState.value.bookmarks.firstOrNull { it.id == id }
+                ?: _bookmarks.value.firstOrNull { it.id == id }
             db.bookmarkDao().deleteById(id)
             if (existing != null) {
                 app.mozillaSyncCoordinator.mirrorBookmarkDeleted(existing)
@@ -6106,8 +6204,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onAppBackgrounded() {
-        val activeId = _uiState.value.activeTabId ?: return
-        touchTabLastAccessed(activeId, persistIfNormal = true)
+        val activeId = _uiState.value.activeTabId
+        if (activeId != null) {
+            touchTabLastAccessed(activeId, persistIfNormal = true)
+        }
+        pool.snapshotAllNormalSessions()
     }
 
     private fun touchTabLastAccessed(
@@ -6601,7 +6702,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun buildBookmarksExportHtml(): String =
-        ChromeBookmarkHtmlCodec.export(_uiState.value.bookmarks)
+        ChromeBookmarkHtmlCodec.export(_bookmarks.value)
 
     fun showSnackbar(message: String) {
         val discardedClosedIcon = _uiState.value.recentlyClosedTab?.customIcon
@@ -6680,6 +6781,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun getCachedPrepaintDarkScript(isPrivate: Boolean, config: GlobalPrepaintDarkConfig): String {
+        if (isPrivate) {
+            if (cachedPrivatePrepaintConfig == config) return cachedPrivatePrepaintScript
+            return ScriptInjector.buildGlobalPrepaintDarkScript(config).also {
+                cachedPrivatePrepaintConfig = config
+                cachedPrivatePrepaintScript = it
+            }
+        }
+        if (cachedNormalPrepaintConfig == config) return cachedNormalPrepaintScript
+        return ScriptInjector.buildGlobalPrepaintDarkScript(config).also {
+            cachedNormalPrepaintConfig = config
+            cachedNormalPrepaintScript = it
+        }
+    }
+
     private fun syncGlobalPrepaintDarkScripts() {
         val normalConfig = buildGlobalPrepaintDarkConfig(isPrivate = false)
         val privateConfig = buildGlobalPrepaintDarkConfig(isPrivate = true)
@@ -6690,8 +6806,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             scheduleSubframeDarkRuntimeWarmup()
         }
         pool.updateAllGlobalPrepaintDarkScripts(
-            normalScript = ScriptInjector.buildGlobalPrepaintDarkScript(normalConfig),
-            privateScript = ScriptInjector.buildGlobalPrepaintDarkScript(privateConfig),
+            normalScript = getCachedPrepaintDarkScript(isPrivate = false, config = normalConfig),
+            privateScript = getCachedPrepaintDarkScript(isPrivate = true, config = privateConfig),
             normalSubframeDarkEnabled = normalSubframe,
             privateSubframeDarkEnabled = privateSubframe,
             darkReaderInjector = if (needsWarmup) null else app.darkReaderInjector
@@ -7335,6 +7451,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         omniboxHolder.reset()
         readerExtractJob?.cancel()
         subframeDarkWarmupJob?.cancel()
+        thumbnailHydrationJob?.cancel()
         spaCheckJobByTab.values.forEach { it.cancel() }
         spaCheckJobByTab.clear()
         pageStartedInjectJobByTab.values.forEach { it.cancel() }

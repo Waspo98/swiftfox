@@ -66,14 +66,15 @@ private data class SyncedDeviceDisplayGroup(
 @Composable
 fun SyncedTabsOverlay(
     state: BrowserUiState,
+    syncedRemoteTabs: List<SyncedRemoteTabEntity> = emptyList(),
     onBack: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onSyncNow: () -> Unit,
     onOpenSyncSettings: () -> Unit
 ) {
     val isConnected = state.syncStatus.accountState is SyncAccountState.Connected
-    val displayGroups = remember(state.syncedRemoteTabs) {
-        state.remoteTabGroups.map { group ->
+    val displayGroups = remember(syncedRemoteTabs) {
+        BrowserUiState.groupRemoteTabs(syncedRemoteTabs).map { group ->
             val seenIds = HashSet<String>(group.tabs.size)
             val uniqueRows = ArrayList<SyncedTabRowItem>(group.tabs.size)
             for (tab in group.tabs) {

@@ -463,6 +463,7 @@ class BrowserSession(
             // cookies cleanly, while keeping Private tabs strict by default.
             cm.setAcceptThirdPartyCookies(webView, !isPrivate)
         }
+        setRendererPriority(important = true)
     }
 
     private fun configureClients() {
@@ -605,6 +606,11 @@ class BrowserSession(
                 val hasVideo = obj.optBoolean("hasVideo", false)
                 val title = obj.optString("title", "")
                 webView.isMediaCurrentlyPlaying = isPlaying
+                if (isPlaying && webView.allowBackgroundPlayback) {
+                    setRendererPriority(important = true)
+                } else if (!isPlaying && isPausedForBackground) {
+                    setRendererPriority(important = false)
+                }
                 callbackProxy.onMediaPlaybackStateChanged(tabId, isPlaying, hasVideo, title)
             }
 
@@ -889,15 +895,28 @@ class BrowserSession(
         runCatching { webView.setBackgroundColor(bgColor) }
     }
 
+    fun setRendererPriority(important: Boolean) {
+        if (isDestroyed) return
+        runCatching {
+            if (important) {
+                webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            } else {
+                webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
+            }
+        }
+    }
+
     fun pauseIfBackground() {
         if (isDestroyed || isPausedForBackground) return
         if (webView.allowBackgroundPlayback && webView.isMediaCurrentlyPlaying) return
         isPausedForBackground = true
+        setRendererPriority(important = false)
         runCatching { webView.onPause() }
     }
 
     fun resumeIfActive() {
         if (isDestroyed) return
+        setRendererPriority(important = true)
         if (isPausedForBackground) {
             isPausedForBackground = false
             runCatching { webView.onResume() }
@@ -943,6 +962,9 @@ class BrowserSession(
 
     fun applyBackgroundPlayback(enabled: Boolean) {
         webView.allowBackgroundPlayback = enabled
+        if (isPausedForBackground && webView.isMediaCurrentlyPlaying) {
+            setRendererPriority(important = enabled)
+        }
     }
 
     fun clearDocumentStartScripts() {

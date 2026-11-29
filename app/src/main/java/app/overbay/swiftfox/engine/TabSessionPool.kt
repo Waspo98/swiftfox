@@ -9,14 +9,25 @@ import android.webkit.WebStorage
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import app.overbay.swiftfox.features.darkreader.DarkReaderInjector
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 class TabSessionPool(
     private val maxWarmSessions: Int = 5,
     private val maxThumbnailCacheBytes: Long = DEFAULT_MAX_THUMBNAIL_BYTES,
-    private val maxHibernatedBundles: Int = DEFAULT_MAX_HIBERNATED_BUNDLES
+    private val maxHibernatedBundles: Int = DEFAULT_MAX_HIBERNATED_BUNDLES,
+    private val diskStore: TabStateDiskStore? = null,
+    private val ioScope: CoroutineScope? = null
 ) {
     private val lock = Any()
-    private val warmSessions = LinkedHashMap<String, BrowserSession>(maxWarmSessions, 0.75f, true)
+    private val warmSessions = LinkedHashMap<String, BrowserSession>(maxWarmSessions)
+    private val lastActivatedAtByTab = HashMap<String, Long>(maxWarmSessions * 2)
+    private val pinnedOrEssentialTabIds = HashSet<String>()
+    private val cleanSnapshottedTabIds = HashSet<String>()
+    private val activationClock = AtomicLong(0L)
     private val hibernatedBundles = LinkedHashMap<String, Bundle>(16, 0.75f, true)
     private val thumbnails = LinkedHashMap<String, Bitmap>(16, 0.75f, true)
     private var thumbnailCacheBytes: Long = 0L
@@ -28,6 +39,20 @@ class TabSessionPool(
     @Volatile
     var onThumbnailCaptured: ((String) -> Unit)? = null
 
+    private fun nextActivationTimestamp(): Long {
+        while (true) {
+            val prev = activationClock.get()
+            val candidate = System.currentTimeMillis().coerceAtLeast(prev + 1L)
+            if (activationClock.compareAndSet(prev, candidate)) {
+                return candidate
+            }
+        }
+    }
+
+    private fun touchActivationLocked(tabId: String, timestamp: Long = nextActivationTimestamp()) {
+        lastActivatedAtByTab[tabId] = timestamp
+    }
+
     private fun storeHibernatedBundleLocked(tabId: String, bundle: Bundle) {
         hibernatedBundles[tabId] = bundle
         while (hibernatedBundles.size > maxHibernatedBundles) {
@@ -35,6 +60,45 @@ class TabSessionPool(
                 ?: hibernatedBundles.entries.firstOrNull()?.key
                 ?: break
             hibernatedBundles.remove(eldestKey)
+        }
+    }
+
+    private fun persistStateBundleAsync(tabId: String, bundle: Bundle, isPrivate: Boolean) {
+        if (isPrivate) return
+        val store = diskStore ?: return
+        val scope = ioScope ?: return
+        val rawBytes = store.marshallBundle(bundle) ?: return
+        scope.launch(Dispatchers.IO) {
+            store.saveMarshalledState(tabId, rawBytes, isPrivate = false)
+        }
+    }
+
+    private fun persistThumbnailAsync(tabId: String, bitmap: Bitmap, isPrivate: Boolean) {
+        if (isPrivate) return
+        val store = diskStore ?: return
+        val scope = ioScope ?: return
+        scope.launch(Dispatchers.IO) {
+            store.saveThumbnail(tabId, bitmap, isPrivate = false)
+        }
+    }
+
+    private fun deleteDiskStateAsync(tabId: String) {
+        val store = diskStore ?: return
+        val scope = ioScope
+        if (scope != null) {
+            scope.launch(Dispatchers.IO) { store.deleteState(tabId) }
+        } else {
+            store.deleteState(tabId)
+        }
+    }
+
+    private fun deleteAllDiskForTabAsync(tabId: String) {
+        val store = diskStore ?: return
+        val scope = ioScope
+        if (scope != null) {
+            scope.launch(Dispatchers.IO) { store.deleteAllForTab(tabId) }
+        } else {
+            store.deleteAllForTab(tabId)
         }
     }
 
@@ -68,9 +132,22 @@ class TabSessionPool(
     private fun bitmapByteSize(bitmap: Bitmap): Long =
         runCatching { bitmap.allocationByteCount.toLong() }.getOrDefault(0L).coerceAtLeast(1024L)
 
+    fun updatePinnedOrEssentialIds(ids: Set<String>) {
+        synchronized(lock) {
+            pinnedOrEssentialTabIds.clear()
+            pinnedOrEssentialTabIds.addAll(ids)
+        }
+    }
+
     fun setActiveTab(tabId: String?) {
         currentActiveTabId = tabId
-        val snapshot = synchronized(lock) { warmSessions.entries.toList() }
+        val snapshot = synchronized(lock) {
+            if (tabId != null) {
+                touchActivationLocked(tabId)
+                cleanSnapshottedTabIds.remove(tabId)
+            }
+            warmSessions.entries.toList()
+        }
         snapshot.forEach { (id, session) ->
             if (id == tabId) {
                 session.resumeIfActive()
@@ -89,24 +166,48 @@ class TabSessionPool(
         }
     }
 
-    fun hibernateBackgroundSessions(
+    fun trimThumbnailsOnly(keepTabId: String? = currentActiveTabId) {
+        val evictedThumbKeys = mutableSetOf<String>()
+        synchronized(lock) {
+            val thumbKeysToClear = thumbnails.keys.filter { it != keepTabId }
+            thumbKeysToClear.forEach {
+                if (removeThumbnailLocked(it)) {
+                    evictedThumbKeys += it
+                }
+            }
+        }
+        if (evictedThumbKeys.isNotEmpty()) {
+            onThumbnailsEvicted?.invoke(evictedThumbKeys)
+        }
+    }
+
+    fun trimWarmSessionsTo(
+        targetCount: Int,
         keepTabId: String? = currentActiveTabId,
         evictThumbnails: Boolean = true
     ) {
-        val evicted = mutableListOf<BrowserSession>()
+        val normalizedTarget = targetCount.coerceAtLeast(1)
+        val evicted = mutableListOf<Pair<String, BrowserSession>>()
         val evictedThumbKeys = mutableSetOf<String>()
         synchronized(lock) {
-            val keysToEvict = warmSessions.entries
-                .filter { (id, session) ->
-                    id != keepTabId && !session.webView.isMediaCurrentlyPlaying
-                }
-                .map { it.key }
-            for (key in keysToEvict) {
-                val session = warmSessions.remove(key) ?: continue
-                val bundle = Bundle()
-                session.saveState(bundle)
-                storeHibernatedBundleLocked(key, bundle)
-                evicted += session
+            while (warmSessions.size > normalizedTarget) {
+                val candidates = warmSessions.entries
+                    .filter { (id, session) ->
+                        id != keepTabId && !session.webView.isMediaCurrentlyPlaying
+                    }
+                    .map { (id, session) ->
+                        WarmSessionMeta(
+                            tabId = id,
+                            lastActivatedAt = lastActivatedAtByTab[id] ?: 0L,
+                            isPlayingMedia = session.webView.isMediaCurrentlyPlaying,
+                            isPinnedOrEssential = id in pinnedOrEssentialTabIds
+                        )
+                    }
+                val victimId = TabMemoryPolicy.selectEvictionVictim(candidates, keepTabId) ?: break
+                val session = warmSessions.remove(victimId) ?: break
+                lastActivatedAtByTab.remove(victimId)
+                cleanSnapshottedTabIds.remove(victimId)
+                evicted += victimId to session
             }
             if (evictThumbnails) {
                 val thumbKeysToClear = thumbnails.keys.filter { it != keepTabId }
@@ -117,19 +218,84 @@ class TabSessionPool(
                 }
             }
         }
-        evicted.forEach { session ->
+        val capturedIds = mutableListOf<String>()
+        evicted.forEach { (id, session) ->
+            if (!evictThumbnails && !session.isPrivate) {
+                val hasThumb = synchronized(lock) { thumbnails.containsKey(id) }
+                if (!hasThumb) {
+                    session.captureThumbnail()?.let { bmp ->
+                        synchronized(lock) {
+                            evictedThumbKeys += putThumbnailLocked(id, bmp)
+                        }
+                        persistThumbnailAsync(id, bmp, isPrivate = false)
+                        capturedIds += id
+                    }
+                }
+            }
+            if (!session.isPrivate) {
+                val bundle = Bundle()
+                session.saveState(bundle)
+                synchronized(lock) {
+                    if (!warmSessions.containsKey(id)) {
+                        storeHibernatedBundleLocked(id, bundle)
+                    }
+                }
+                persistStateBundleAsync(id, bundle, isPrivate = false)
+            }
             (session.webView.parent as? ViewGroup)?.removeView(session.webView)
             session.destroy()
         }
         if (evictedThumbKeys.isNotEmpty()) {
             onThumbnailsEvicted?.invoke(evictedThumbKeys)
         }
+        capturedIds.forEach { id ->
+            onThumbnailCaptured?.invoke(id)
+        }
     }
 
-    fun evictCrashedSession(tabId: String) {
+    fun snapshotSessionState(tabId: String) {
+        val session = synchronized(lock) { warmSessions[tabId] } ?: return
+        if (session.isDestroyed || session.isPrivate) return
+        val bundle = Bundle()
+        session.saveState(bundle)
+        synchronized(lock) {
+            storeHibernatedBundleLocked(tabId, bundle)
+            cleanSnapshottedTabIds.add(tabId)
+        }
+        persistStateBundleAsync(tabId, bundle, isPrivate = false)
+    }
+
+    fun snapshotAllNormalSessions() {
+        val activeId = currentActiveTabId
+        val snapshot = synchronized(lock) {
+            warmSessions.entries
+                .filter { (id, _) -> id == activeId || id !in cleanSnapshottedTabIds }
+                .map { it.key to it.value }
+        }
+        snapshot.forEach { (id, session) ->
+            if (!session.isDestroyed && !session.isPrivate) {
+                val bundle = Bundle()
+                session.saveState(bundle)
+                synchronized(lock) {
+                    storeHibernatedBundleLocked(id, bundle)
+                    cleanSnapshottedTabIds.add(id)
+                }
+                persistStateBundleAsync(id, bundle, isPrivate = false)
+            }
+        }
+    }
+
+    fun evictCrashedSession(tabId: String, didCrash: Boolean = true) {
         val session = synchronized(lock) {
-            hibernatedBundles.remove(tabId)
+            if (didCrash) {
+                hibernatedBundles.remove(tabId)
+            }
+            lastActivatedAtByTab.remove(tabId)
+            cleanSnapshottedTabIds.remove(tabId)
             warmSessions.remove(tabId)
+        }
+        if (didCrash) {
+            deleteDiskStateAsync(tabId)
         }
         if (session != null) {
             (session.webView.parent as? ViewGroup)?.removeView(session.webView)
@@ -158,6 +324,7 @@ class TabSessionPool(
                 val privIds = warmSessions.entries.filter { it.value.isPrivate }.map { it.key }
                 privIds.forEach { id ->
                     hibernatedBundles.remove(id)
+                    lastActivatedAtByTab.remove(id)
                     removeThumbnailLocked(id)
                     warmSessions.remove(id)?.let { privateEvicted += it }
                 }
@@ -205,14 +372,20 @@ class TabSessionPool(
             val current = warmSessions[tabId]
             if (current != null && current.profileName != profileName) {
                 warmSessions.remove(tabId)
+                lastActivatedAtByTab.remove(tabId)
+                cleanSnapshottedTabIds.remove(tabId)
                 hibernatedBundles.remove(tabId)
                 staleProfileSession = current
                 null
             } else {
+                if (current != null) {
+                    touchActivationLocked(tabId)
+                }
                 current
             }
         }
         staleProfileSession?.let { stale ->
+            deleteDiskStateAsync(tabId)
             (stale.webView.parent as? ViewGroup)?.removeView(stale.webView)
             stale.destroy()
         }
@@ -239,14 +412,18 @@ class TabSessionPool(
             val raceWinner = warmSessions[tabId]
             if (raceWinner != null && raceWinner.profileName == profileName) {
                 duplicateCreated = true
+                touchActivationLocked(tabId)
                 winner = raceWinner
             } else {
                 if (raceWinner != null) {
                     warmSessions.remove(tabId)
+                    cleanSnapshottedTabIds.remove(tabId)
                     raceEvicted = raceWinner
                 }
                 savedBundle = hibernatedBundles.remove(tabId)
                 warmSessions[tabId] = created
+                touchActivationLocked(tabId)
+                cleanSnapshottedTabIds.remove(tabId)
                 evictIfNeededLocked(activeTabId = tabId, outEvicted = lruEvicted)
                 winner = created
             }
@@ -256,10 +433,16 @@ class TabSessionPool(
             winner.rebindCallbacks(callbacks)
             winner.rebindContext(hostCtx)
         } else {
+            val skipDiskRestore = staleProfileSession != null || raceEvicted != null
+            val resolvedBundle = savedBundle ?: if (!isPrivate && !skipDiskRestore && diskStore?.hasState(tabId) == true) {
+                diskStore.loadStateBlocking(tabId, isPrivate = false)
+            } else {
+                null
+            }
             // Apply posture UA, site overrides, JS/cookie policies, and surface background
             // BEFORE restoreState() triggers Chromium's navigation load.
             beforeRestore(created)
-            savedBundle?.let { saved ->
+            resolvedBundle?.let { saved ->
                 created.restoreState(saved)
             }
         }
@@ -271,7 +454,8 @@ class TabSessionPool(
             val evictedThumbKeys = mutableSetOf<String>()
             val capturedTabIds = mutableListOf<String>()
             for ((evictedId, session) in lruEvicted) {
-                val capturedThumb = session.captureThumbnail()
+                val hasCachedThumb = synchronized(lock) { thumbnails.containsKey(evictedId) }
+                val capturedThumb = if (hasCachedThumb) null else session.captureThumbnail()
                 val bundle = Bundle()
                 session.saveState(bundle)
                 synchronized(lock) {
@@ -283,6 +467,10 @@ class TabSessionPool(
                             capturedTabIds += evictedId
                         }
                     }
+                }
+                persistStateBundleAsync(evictedId, bundle, isPrivate = session.isPrivate)
+                if (capturedThumb != null && !session.isPrivate) {
+                    persistThumbnailAsync(evictedId, capturedThumb, isPrivate = false)
                 }
                 (session.webView.parent as? ViewGroup)?.removeView(session.webView)
                 session.destroy()
@@ -297,6 +485,9 @@ class TabSessionPool(
         return winner
     }
 
+    /**
+     * Strictly read-only lookup; never mutates LRU eviction order.
+     */
     fun getExisting(tabId: String): BrowserSession? = synchronized(lock) {
         warmSessions[tabId]
     }
@@ -326,7 +517,9 @@ class TabSessionPool(
     fun discardHibernatedState(tabId: String) {
         synchronized(lock) {
             hibernatedBundles.remove(tabId)
+            cleanSnapshottedTabIds.remove(tabId)
         }
+        deleteDiskStateAsync(tabId)
     }
 
     fun captureAndStoreThumbnail(tabId: String): Boolean {
@@ -335,11 +528,53 @@ class TabSessionPool(
         val evictedKeys = synchronized(lock) {
             putThumbnailLocked(tabId, bmp)
         }
+        if (!session.isPrivate) {
+            persistThumbnailAsync(tabId, bmp, isPrivate = false)
+        }
         if (evictedKeys.isNotEmpty()) {
             onThumbnailsEvicted?.invoke(evictedKeys)
         }
         onThumbnailCaptured?.invoke(tabId)
         return true
+    }
+
+    fun loadThumbnailFromDiskAsync(
+        tabId: String,
+        isPrivate: Boolean,
+        onLoaded: (Bitmap) -> Unit
+    ) {
+        if (isPrivate) return
+        val existing = synchronized(lock) { thumbnails[tabId] }
+        if (existing != null) {
+            onLoaded(existing)
+            return
+        }
+        val store = diskStore ?: return
+        val scope = ioScope ?: return
+        scope.launch(Dispatchers.IO) {
+            val loaded = store.loadThumbnail(tabId, isPrivate = false) ?: return@launch
+            var inserted = false
+            var evictedKeys: Set<String> = emptySet()
+            val resolved = synchronized(lock) {
+                val existingNow = thumbnails[tabId]
+                if (existingNow != null) {
+                    existingNow
+                } else {
+                    inserted = true
+                    evictedKeys = putThumbnailLocked(tabId, loaded)
+                    loaded
+                }
+            }
+            withContext(Dispatchers.Main) {
+                if (inserted) {
+                    if (evictedKeys.isNotEmpty()) {
+                        onThumbnailsEvicted?.invoke(evictedKeys)
+                    }
+                    onThumbnailCaptured?.invoke(tabId)
+                }
+                onLoaded(resolved)
+            }
+        }
     }
 
     fun getThumbnail(tabId: String): Bitmap? = synchronized(lock) {
@@ -349,12 +584,27 @@ class TabSessionPool(
     fun remove(tabId: String) {
         val session = synchronized(lock) {
             hibernatedBundles.remove(tabId)
+            lastActivatedAtByTab.remove(tabId)
+            cleanSnapshottedTabIds.remove(tabId)
             removeThumbnailLocked(tabId)
             warmSessions.remove(tabId)
         }
+        deleteAllDiskForTabAsync(tabId)
         if (session != null) {
             (session.webView.parent as? ViewGroup)?.removeView(session.webView)
             session.destroy()
+        }
+    }
+
+    fun pruneDiskOrphans(liveNormalTabIds: Set<String>) {
+        val store = diskStore ?: return
+        val scope = ioScope
+        if (scope != null) {
+            scope.launch(Dispatchers.IO) {
+                store.pruneOrphans(liveNormalTabIds)
+            }
+        } else {
+            store.pruneOrphans(liveNormalTabIds)
         }
     }
 
@@ -401,12 +651,26 @@ class TabSessionPool(
         val warmSnapshot = synchronized(lock) {
             if (clearHistory) {
                 hibernatedBundles.clear()
+                cleanSnapshottedTabIds.clear()
             }
             if (clearCache) {
                 thumbnails.clear()
                 thumbnailCacheBytes = 0L
             }
             warmSessions.values.toList()
+        }
+        val store = diskStore
+        if (store != null && (clearHistory || clearCache)) {
+            val scope = ioScope
+            val cleanupTask = {
+                if (clearHistory) store.clearAllStates()
+                if (clearCache) store.clearAllThumbnails()
+            }
+            if (scope != null) {
+                scope.launch(Dispatchers.IO) { cleanupTask() }
+            } else {
+                cleanupTask()
+            }
         }
         if (clearCookiesAndSiteData) {
             runCatching {
@@ -454,12 +718,18 @@ class TabSessionPool(
         outEvicted: MutableList<Pair<String, BrowserSession>>
     ) {
         while (warmSessions.size > maxWarmSessions) {
-            // Prefer evicting non-active tabs that are not currently playing background media
-            val eldestKey = warmSessions.entries.firstOrNull { (id, session) ->
-                id != activeTabId && !session.webView.isMediaCurrentlyPlaying
-            }?.key ?: warmSessions.keys.firstOrNull { it != activeTabId } ?: break
-
+            val candidates = warmSessions.entries.map { (id, session) ->
+                WarmSessionMeta(
+                    tabId = id,
+                    lastActivatedAt = lastActivatedAtByTab[id] ?: 0L,
+                    isPlayingMedia = session.webView.isMediaCurrentlyPlaying,
+                    isPinnedOrEssential = id in pinnedOrEssentialTabIds
+                )
+            }
+            val eldestKey = TabMemoryPolicy.selectEvictionVictim(candidates, activeTabId) ?: break
             val session = warmSessions.remove(eldestKey) ?: break
+            lastActivatedAtByTab.remove(eldestKey)
+            cleanSnapshottedTabIds.remove(eldestKey)
             outEvicted += eldestKey to session
         }
     }

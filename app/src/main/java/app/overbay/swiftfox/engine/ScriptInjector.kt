@@ -175,6 +175,7 @@ object ScriptInjector {
                 var classCount = 0;
                 var idCount = 0;
                 function scanAndReport() {
+                    if (document.visibilityState === 'hidden') return;
                     if (idCount >= maxTokens && classCount >= maxTokens) return;
                     var newClasses = [];
                     var newIds = [];
@@ -212,7 +213,14 @@ object ScriptInjector {
                         } catch (_e) {}
                     }
                 }
-                scanAndReport();
+                function scheduleIdleScan(timeoutMs) {
+                    if (typeof window.requestIdleCallback === 'function') {
+                        window.requestIdleCallback(scanAndReport, { timeout: timeoutMs });
+                    } else {
+                        setTimeout(scanAndReport, 0);
+                    }
+                }
+                scheduleIdleScan(400);
                 if (!Object.prototype.hasOwnProperty.call(window, $schedKeyLit)) {
                     try {
                         Object.defineProperty(window, $schedKeyLit, {
@@ -224,7 +232,7 @@ object ScriptInjector {
                     } catch (_d) {
                         window[$schedKeyLit] = true;
                     }
-                    setTimeout(scanAndReport, 1200);
+                    setTimeout(function() { scheduleIdleScan(1000); }, 1500);
                 }
             })();
         """.trimIndent()
@@ -461,7 +469,15 @@ object ScriptInjector {
                 }
             }
 
+            var rootOverscrollBlockedCache = false;
+            var rootOverscrollCachedAt = 0;
+
+            function invalidateRootOverscrollCache() {
+                rootOverscrollCachedAt = 0;
+            }
+
             function attachWindowBubbleListeners() {
+                invalidateRootOverscrollCache();
                 window.removeEventListener('touchstart', onTouchBubble, false);
                 window.removeEventListener('touchmove', onTouchBubble, false);
                 window.addEventListener('touchstart', onTouchBubble, { passive: true });
@@ -501,7 +517,7 @@ object ScriptInjector {
                         ? target
                         : (target && target.parentElement ? target.parentElement : null);
                     var steps = 0;
-                    while (el && steps < 48) {
+                    while (el && steps < 24) {
                         steps++;
                         var tag = el.tagName;
                         if (tag === 'CANVAS' || tag === 'IFRAME') {
@@ -519,11 +535,12 @@ object ScriptInjector {
                             if (blocksVerticalPull(style.touchAction)) {
                                 return true;
                             }
-                            var ovY = style.overflowY;
-                            if ((ovY === 'auto' || ovY === 'scroll' || ovY === 'overlay') &&
-                                el.scrollHeight > el.clientHeight + 1 &&
-                                el.scrollTop > 1) {
-                                return true;
+                            if (el.scrollTop > 1) {
+                                var ovY = style.overflowY;
+                                if ((ovY === 'auto' || ovY === 'scroll' || ovY === 'overlay') &&
+                                    el.scrollHeight > el.clientHeight + 1) {
+                                    return true;
+                                }
                             }
                             // Block pull-to-refresh on nested modals/sheets/textareas using
                             // overscroll-behavior-y: contain, while allowing top-of-page pull
@@ -545,16 +562,26 @@ object ScriptInjector {
                         }
                         el = next;
                     }
-                    var rootNodes = [document.body, document.documentElement];
-                    for (var ri = 0; ri < rootNodes.length; ri++) {
-                        var rootNode = rootNodes[ri];
-                        if (rootNode && window.getComputedStyle) {
-                            var rootStyle = window.getComputedStyle(rootNode);
-                            var rootObY = rootStyle.overscrollBehaviorY || rootStyle.overscrollBehavior || '';
-                            if (rootObY === 'none') {
-                                return true;
+                    var nowMs = Date.now();
+                    if (nowMs - rootOverscrollCachedAt > 1000) {
+                        var blockedRoot = false;
+                        var rootNodes = [document.body, document.documentElement];
+                        for (var ri = 0; ri < rootNodes.length; ri++) {
+                            var rootNode = rootNodes[ri];
+                            if (rootNode && window.getComputedStyle) {
+                                var rootStyle = window.getComputedStyle(rootNode);
+                                var rootObY = rootStyle.overscrollBehaviorY || rootStyle.overscrollBehavior || '';
+                                if (rootObY === 'none') {
+                                    blockedRoot = true;
+                                    break;
+                                }
                             }
                         }
+                        rootOverscrollBlockedCache = blockedRoot;
+                        rootOverscrollCachedAt = nowMs;
+                    }
+                    if (rootOverscrollBlockedCache) {
+                        return true;
                     }
                 } catch (_e) {}
                 return false;

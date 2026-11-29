@@ -70,10 +70,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import app.overbay.swiftfox.data.db.BookmarkEntity
 import app.overbay.swiftfox.data.db.EssentialEntity
+import app.overbay.swiftfox.data.db.HistoryEntity
 import app.overbay.swiftfox.data.db.PinnedFolderEntity
 import app.overbay.swiftfox.data.db.SpaceEntity
 import app.overbay.swiftfox.data.db.ZenPinnedItemEntity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import app.overbay.swiftfox.data.prefs.AccentPreset
 import app.overbay.swiftfox.data.prefs.AppIconPalette
 import app.overbay.swiftfox.data.prefs.DevicePosture
@@ -131,6 +135,8 @@ fun StartPageContent(
     onAddEssential: (String, String) -> Unit,
     onRemoveEssential: (String) -> Unit,
     onCloseTab: (String) -> Unit = {},
+    bookmarksFlow: StateFlow<List<BookmarkEntity>>? = null,
+    historyFlow: StateFlow<List<HistoryEntity>>? = null,
     onFocusOmniboxFromRect: (Rect?) -> Unit = { onFocusOmnibox() },
     onFocusOmniboxWithScope: (Rect?, OmniboxSearchScope) -> Unit = { rect, _ -> onFocusOmniboxFromRect(rect) },
     onOpenSearchSettings: () -> Unit = {},
@@ -786,8 +792,10 @@ fun StartPageContent(
                     state.visibleTabs.filter { !it.isStartPage && !it.isUnloaded && it.id != state.activeTabId }.take(4)
                 }
             }
-            val recentBookmarks = remember(state.bookmarks) { state.bookmarks.take(4) }
-            val recentHistory = remember(state.history) { state.history.take(4) }
+            val bookmarks by bookmarksFlow?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(emptyList()) }
+            val history by historyFlow?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(emptyList()) }
+            val recentBookmarks = remember(bookmarks) { bookmarks.take(4) }
+            val recentHistory = remember(history) { history.take(4) }
 
             if (!isPrivate && (jumpTabs.isNotEmpty() || recentBookmarks.isNotEmpty() || recentHistory.isNotEmpty())) {
                 Column(

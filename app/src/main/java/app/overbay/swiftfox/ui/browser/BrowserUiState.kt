@@ -1,17 +1,11 @@
 package app.overbay.swiftfox.ui.browser
 
 import android.graphics.Bitmap
-import app.overbay.swiftfox.data.db.BookmarkEntity
-import app.overbay.swiftfox.data.db.DownloadRecordEntity
 import app.overbay.swiftfox.data.db.EssentialEntity
-import app.overbay.swiftfox.data.db.FilterListEntity
-import app.overbay.swiftfox.data.db.HistoryEntity
 import app.overbay.swiftfox.data.db.PinnedFolderEntity
 import app.overbay.swiftfox.data.db.SiteOverrideEntity
 import app.overbay.swiftfox.data.db.SpaceEntity
 import app.overbay.swiftfox.data.db.SyncedRemoteTabEntity
-import app.overbay.swiftfox.data.db.UserscriptEntity
-import app.overbay.swiftfox.data.db.WebAppEntity
 import app.overbay.swiftfox.data.db.ZappedRuleEntity
 import app.overbay.swiftfox.data.db.ZenPinnedItemEntity
 import app.overbay.swiftfox.data.prefs.BrowserSettings
@@ -140,19 +134,13 @@ data class BrowserUiState(
     val activeSettingsCategory: SettingsCategory? = null,
     val overlayBackStack: List<BrowserOverlay> = emptyList(),
     val findInPage: FindInPageState = FindInPageState(),
-    val bookmarks: List<BookmarkEntity> = emptyList(),
     val bookmarkedUrls: Set<String> = emptySet(),
-    val history: List<HistoryEntity> = emptyList(),
-    val downloads: List<DownloadRecordEntity> = emptyList(),
     val siteOverrides: Map<String, SiteOverrideEntity> = emptyMap(),
     val privateSiteOverrides: Map<String, SiteOverrideEntity> = emptyMap(),
-    val filterLists: List<FilterListEntity> = emptyList(),
     val isUpdatingFilterLists: Boolean = false,
     val adblockStatus: AdblockEngineStatus = AdblockEngineStatus(),
-    val zappedRules: List<ZappedRuleEntity> = emptyList(),
     val privateZappedRules: Map<String, List<ZappedRuleEntity>> = emptyMap(),
     val zapper: ZapperUiState = ZapperUiState(),
-    val userscripts: List<UserscriptEntity> = emptyList(),
     val readerArticle: ReaderArticle? = null,
     val isReaderLoading: Boolean = false,
     val contextMenuHit: ContextMenuHit? = null,
@@ -168,21 +156,20 @@ data class BrowserUiState(
     val recentlyResetSiteOverride: SiteOverrideEntity? = null,
     val recentlyAutoClearedTabs: AutoClearedTabsSnapshot? = null,
     val syncStatus: SyncStatusSnapshot = SyncStatusSnapshot(),
-    val syncedRemoteTabs: List<SyncedRemoteTabEntity> = emptyList(),
     val zenPinnedItems: List<ZenPinnedItemEntity> = emptyList(),
     val pendingPinCloseTarget: PendingPinCloseTarget? = null,
     val fxaAuthUrl: String? = null,
     val isQrPairingOpen: Boolean = false,
-    val webApps: List<WebAppEntity> = emptyList(),
     val pwaCandidatesByTab: Map<String, PageInstallCandidate> = emptyMap(),
     val installSheetCandidate: PageInstallCandidate? = null
 ) {
     val activeTabPwaCandidate: PageInstallCandidate?
         get() = activeTab?.id?.let { pwaCandidatesByTab[it] }
-    val activeTab: BrowserTabUi?
-        get() = tabs.firstOrNull { it.id == activeTabId && !it.isUnloaded }
+    val activeTab: BrowserTabUi? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        tabs.firstOrNull { it.id == activeTabId && !it.isUnloaded }
             ?: visibleRegularTabs.firstOrNull()
             ?: visibleTabs.firstOrNull { !it.isUnloaded }
+    }
 
     val canActiveTabGoBack: Boolean
         get() {
@@ -317,8 +304,9 @@ data class BrowserUiState(
         return count
     }
 
-    val activeSpace: SpaceEntity?
-        get() = spaces.firstOrNull { it.id == activeSpaceId } ?: spaces.firstOrNull()
+    val activeSpace: SpaceEntity? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        spaces.firstOrNull { it.id == activeSpaceId } ?: spaces.firstOrNull()
+    }
 
     val activeProfile
         get() = settings.profileFor(windowState.posture)
@@ -328,38 +316,20 @@ data class BrowserUiState(
             val url = activeTab?.url ?: return false
             if (url == OmniboxEngine.NEW_TAB_URL) return false
             val canonical = OmniboxEngine.canonicalizeUrlSchemeAndHost(url)
-            return if (bookmarkedUrls.isNotEmpty() || bookmarks.isEmpty()) {
-                url in bookmarkedUrls || (canonical != url && canonical in bookmarkedUrls)
-            } else {
-                bookmarks.any { it.url == url || it.url == canonical }
-            }
+            return url in bookmarkedUrls || (canonical != url && canonical in bookmarkedUrls)
         }
 
-    val activeSiteOverride: SiteOverrideEntity?
-        get() {
-            val tab = activeTab
-            val host = OmniboxEngine.normalizeHost(tab?.displayHost)
-            if (host.isBlank()) return null
-            val isPriv = tab?.isPrivate ?: isPrivateView
-            return if (isPriv) {
-                privateSiteOverrides[host] ?: siteOverrides[host]
-            } else {
-                siteOverrides[host]
-            }
+    val activeSiteOverride: SiteOverrideEntity? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val tab = activeTab
+        val host = OmniboxEngine.normalizeHost(tab?.displayHost)
+        if (host.isBlank()) return@lazy null
+        val isPriv = tab?.isPrivate ?: isPrivateView
+        if (isPriv) {
+            privateSiteOverrides[host] ?: siteOverrides[host]
+        } else {
+            siteOverrides[host]
         }
-
-    val remoteTabGroups: List<RemoteDeviceTabsGroup>
-        get() = syncedRemoteTabs
-            .groupBy { it.deviceId }
-            .map { (deviceId, items) ->
-                val first = items.first()
-                RemoteDeviceTabsGroup(
-                    deviceId = deviceId,
-                    deviceName = first.deviceName,
-                    deviceType = first.deviceType,
-                    tabs = items.sortedBy { it.position }
-                )
-            }
+    }
 
     val activeSpaceZenPinned: List<ZenPinnedItemEntity>
         get() = zenPinnedItems.filter { it.spaceId == activeSpaceId }
@@ -369,6 +339,19 @@ data class BrowserUiState(
 
     companion object {
         fun zenFolderKey(spaceId: String, folderName: String): String = "$spaceId|${folderName.trim()}"
+
+        fun groupRemoteTabs(syncedRemoteTabs: List<SyncedRemoteTabEntity>): List<RemoteDeviceTabsGroup> =
+            syncedRemoteTabs
+                .groupBy { it.deviceId }
+                .map { (deviceId, items) ->
+                    val first = items.first()
+                    RemoteDeviceTabsGroup(
+                        deviceId = deviceId,
+                        deviceName = first.deviceName,
+                        deviceType = first.deviceType,
+                        tabs = items.sortedBy { it.position }
+                    )
+                }
     }
 
     fun essentialsForSpace(spaceId: String): List<EssentialEntity> {

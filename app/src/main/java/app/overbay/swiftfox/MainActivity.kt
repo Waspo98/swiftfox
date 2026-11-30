@@ -309,12 +309,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onMultiWindowModeChanged(
+        isInMultiWindowMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        viewModel.updateSystemDarkTheme(isNightConfiguration(newConfig))
+        configChangeTicks.value = configChangeTicks.value + 1
+    }
+
     override fun onPictureInPictureModeChanged(
         isInPictureInPictureMode: Boolean,
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         viewModel.onPictureInPictureChanged(isInPictureInPictureMode)
+        configChangeTicks.value = configChangeTicks.value + 1
     }
 
     private fun readBoundedUriText(uri: Uri, maxBytes: Int): String {

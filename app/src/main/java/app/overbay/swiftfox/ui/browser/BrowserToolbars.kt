@@ -18,26 +18,24 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -45,6 +43,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -100,6 +99,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.overbay.swiftfox.data.prefs.SiteMode
+import app.overbay.swiftfox.ui.components.bottomSafeChrome
+import app.overbay.swiftfox.ui.components.horizontalSafeChrome
+import app.overbay.swiftfox.ui.components.safeChrome
 import app.overbay.swiftfox.ui.theme.LocalSwiftfoxColors
 import app.overbay.swiftfox.ui.theme.rememberReduceMotion
 
@@ -128,6 +130,7 @@ internal fun FullOmniboxToolbar(
     showUrlPill: Boolean = true,
     showSidebarToggle: Boolean = false,
     isSidebarOpen: Boolean = false,
+    horizontalInsets: WindowInsets = WindowInsets.horizontalSafeChrome,
     hideUrlPillProvider: () -> Boolean = { false },
     onToggleSidebar: () -> Unit = {}
 ) {
@@ -188,16 +191,12 @@ internal fun FullOmniboxToolbar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(
-                    WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
-                )
+                .windowInsetsPadding(horizontalInsets)
                 .then(
                     if (isTop) {
-                        Modifier.windowInsetsPadding(
-                            WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal)
-                        )
+                        Modifier
                     } else {
-                        Modifier.navigationBarsPadding()
+                        Modifier.windowInsetsPadding(WindowInsets.bottomSafeChrome)
                     }
                 )
         ) {
@@ -508,6 +507,7 @@ internal fun ToolbarProgressSlot(
 internal fun SplitBottomActionBar(
     state: BrowserUiState,
     isSidebarOpen: Boolean,
+    horizontalInsets: WindowInsets = WindowInsets.horizontalSafeChrome,
     onToggleSidebar: () -> Unit,
     onShareActiveTab: () -> Unit,
     onCreateTab: () -> Unit,
@@ -530,10 +530,8 @@ internal fun SplitBottomActionBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(
-                    WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
-                )
-                .navigationBarsPadding()
+                .windowInsetsPadding(horizontalInsets)
+                .windowInsetsPadding(WindowInsets.bottomSafeChrome)
         ) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             Row(
@@ -639,122 +637,135 @@ internal fun ErgonomicSideRail(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 2.dp,
-        modifier = Modifier
-            .width(68.dp)
-            .fillMaxHeight()
+        modifier = Modifier.fillMaxHeight()
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    onClick = { onFocusOmnibox(searchButtonBounds.currentBoundsInRoot()) },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .onPlaced { coords ->
-                            searchButtonBounds.coordinates = coords
-                        }
-                        .graphicsLayer {
-                            alpha = if (hideSearchButtonProvider()) 0f else 1f
-                        }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = "Search or enter URL",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = onCreateTab,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "New tab")
-                }
-                if (activeTab != null && !activeTab.isStartPage && !isPrivate && activeTab.isPwaInstallAvailable) {
-                    IconButton(
-                        onClick = onInstallWebApp,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.InstallMobile,
-                            contentDescription = "Install web app",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-                if (activeTab != null && !activeTab.isStartPage && activeTab.isReaderAvailable) {
-                    IconButton(
-                        onClick = onOpenReaderMode,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                            contentDescription = "Reader mode",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                IconButton(
-                    onClick = onGoBack,
-                    enabled = state.canActiveTabGoBack,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                }
-                IconButton(
-                    onClick = onGoForward,
-                    enabled = activeTab?.canGoForward == true,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Forward")
-                }
-                IconButton(
-                    onClick = onReloadOrStop,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = if (activeTab?.isLoading == true) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                        contentDescription = if (activeTab?.isLoading == true) "Stop loading" else "Reload page"
-                    )
-                }
-                Surface(
-                    onClick = onOpenSettings,
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Settings & Quick Actions",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-                TabCountBadgeButton(
-                    count = tabCount,
-                    isPrivate = isPrivate,
-                    onClick = onOpenTabSwitcher
+                .fillMaxHeight()
+                .windowInsetsPadding(
+                    WindowInsets.safeChrome.only(WindowInsetsSides.End + WindowInsetsSides.Vertical)
                 )
+        ) {
+            val minRailHeight = maxHeight
+            Column(
+                modifier = Modifier
+                    .width(68.dp)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(68.dp)
+                        .heightIn(min = minRailHeight)
+                        .padding(vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            onClick = { onFocusOmnibox(searchButtonBounds.currentBoundsInRoot()) },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .onPlaced { coords ->
+                                    searchButtonBounds.coordinates = coords
+                                }
+                                .graphicsLayer {
+                                    alpha = if (hideSearchButtonProvider()) 0f else 1f
+                                }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "Search or enter URL",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onCreateTab,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "New tab")
+                        }
+                        if (activeTab != null && !activeTab.isStartPage && !isPrivate && activeTab.isPwaInstallAvailable) {
+                            IconButton(
+                                onClick = onInstallWebApp,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.InstallMobile,
+                                    contentDescription = "Install web app",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        if (activeTab != null && !activeTab.isStartPage && activeTab.isReaderAvailable) {
+                            IconButton(
+                                onClick = onOpenReaderMode,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                                    contentDescription = "Reader mode",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IconButton(
+                            onClick = onGoBack,
+                            enabled = state.canActiveTabGoBack,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        }
+                        IconButton(
+                            onClick = onGoForward,
+                            enabled = activeTab?.canGoForward == true,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Forward")
+                        }
+                        IconButton(
+                            onClick = onReloadOrStop,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (activeTab?.isLoading == true) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                                contentDescription = if (activeTab?.isLoading == true) "Stop loading" else "Reload page"
+                            )
+                        }
+                        Surface(
+                            onClick = onOpenSettings,
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = "Settings & Quick Actions",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        TabCountBadgeButton(
+                            count = tabCount,
+                            isPrivate = isPrivate,
+                            onClick = onOpenTabSwitcher
+                        )
+                    }
+                }
             }
         }
     }
@@ -823,6 +834,7 @@ internal fun TabCountBadgeButton(
 @Composable
 internal fun FindInPageBar(
     state: FindInPageState,
+    horizontalInsets: WindowInsets = WindowInsets.horizontalSafeChrome,
     onQueryChange: (String) -> Unit,
     onFindNext: (Boolean) -> Unit,
     onClose: () -> Unit
@@ -864,6 +876,7 @@ internal fun FindInPageBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(horizontalInsets)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)

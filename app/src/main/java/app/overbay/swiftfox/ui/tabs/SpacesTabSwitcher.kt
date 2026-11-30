@@ -19,13 +19,19 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.platform.LocalLayoutDirection
+import app.overbay.swiftfox.ui.components.safeChrome
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -204,8 +210,10 @@ fun SpacesTabSwitcher(
         !isReorderingSpaces && WorkspaceTabResolver.hasAnythingToCloseAll(state)
     }
 
+    val layoutDirection = LocalLayoutDirection.current
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeChrome,
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = { onCreateTab(state.isPrivateView) },
@@ -228,7 +236,12 @@ fun SpacesTabSwitcher(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(
+                    start = innerPadding.calculateStartPadding(layoutDirection),
+                    top = innerPadding.calculateTopPadding(),
+                    end = innerPadding.calculateEndPadding(layoutDirection)
+                )
+                .consumeWindowInsets(innerPadding)
         ) {
             // Top bar
             Row(
@@ -384,7 +397,12 @@ fun SpacesTabSwitcher(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(32.dp),
+                        .padding(
+                            start = 32.dp,
+                            end = 32.dp,
+                            top = 32.dp,
+                            bottom = innerPadding.calculateBottomPadding() + 96.dp
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
@@ -429,7 +447,11 @@ fun SpacesTabSwitcher(
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 164.dp),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = innerPadding.calculateBottomPadding() + 96.dp
+                    ),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.weight(1f)

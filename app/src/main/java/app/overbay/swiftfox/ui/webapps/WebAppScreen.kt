@@ -25,8 +25,6 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,17 +33,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.windowInsetsTopHeight
+import app.overbay.swiftfox.ui.components.bottomSafeChrome
+import app.overbay.swiftfox.ui.components.captionBarTop
+import app.overbay.swiftfox.ui.components.horizontalSafeChrome
+import app.overbay.swiftfox.ui.components.topAppBarSafeChrome
+import app.overbay.swiftfox.ui.components.topSafeChrome
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -221,11 +219,16 @@ internal fun WebAppScreen(
             .background(resolvedBarColor)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!isFullscreen && !drawBehindStatusBar) {
+            if (!isFullscreen) {
+                val topStripInsets = if (drawBehindStatusBar) {
+                    WindowInsets.captionBarTop
+                } else {
+                    WindowInsets.topSafeChrome
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .windowInsetsTopHeight(WindowInsets.statusBars)
+                        .windowInsetsTopHeight(topStripInsets)
                         .background(resolvedBarColor)
                 )
             }
@@ -247,11 +250,7 @@ internal fun WebAppScreen(
                     .fillMaxWidth()
                     .then(
                         if (!isFullscreen) {
-                            Modifier.windowInsetsPadding(
-                                WindowInsets.displayCutout
-                                    .union(WindowInsets.navigationBars)
-                                    .only(WindowInsetsSides.Horizontal)
-                            )
+                            Modifier.windowInsetsPadding(WindowInsets.horizontalSafeChrome)
                         } else {
                             Modifier
                         }
@@ -341,11 +340,19 @@ internal fun WebAppScreen(
                     }
                 }
 
+                val drawBehindTopOverlayInsets = WindowInsets.topSafeChrome.exclude(WindowInsets.captionBarTop)
+
                 PullToRefreshIndicatorOverlay(
                     visualState = pullToRefreshVisualState,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .then(if (drawBehindStatusBar) Modifier.statusBarsPadding() else Modifier)
+                        .then(
+                            if (drawBehindStatusBar) {
+                                Modifier.windowInsetsPadding(drawBehindTopOverlayInsets)
+                            } else {
+                                Modifier
+                            }
+                        )
                 )
 
                 state.loadError?.let { err ->
@@ -367,9 +374,10 @@ internal fun WebAppScreen(
                     val dockZapperTop = state.zapper.selectedSelector != null &&
                         state.zapper.selectedViewportCenterY > 0.55f
                     val hudInsetsModifier = when {
-                        dockZapperTop && (drawBehindStatusBar || isFullscreen) -> Modifier.statusBarsPadding()
+                        dockZapperTop && isFullscreen -> Modifier.windowInsetsPadding(WindowInsets.topSafeChrome)
+                        dockZapperTop && drawBehindStatusBar -> Modifier.windowInsetsPadding(drawBehindTopOverlayInsets)
                         !dockZapperTop && (isFullscreen || state.viewportFitCover || state.isFullscreenVideo) ->
-                            Modifier.navigationBarsPadding()
+                            Modifier.windowInsetsPadding(WindowInsets.bottomSafeChrome)
                         else -> Modifier
                     }
                     ZapperHudOverlay(
@@ -392,8 +400,15 @@ internal fun WebAppScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .then(
+                            if (isFullscreen) {
+                                Modifier.windowInsetsPadding(WindowInsets.horizontalSafeChrome)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .then(
                             if (isFullscreen || state.viewportFitCover || state.isFullscreenVideo) {
-                                Modifier.navigationBarsPadding()
+                                Modifier.windowInsetsPadding(WindowInsets.bottomSafeChrome)
                             } else {
                                 Modifier
                             }
@@ -406,7 +421,7 @@ internal fun WebAppScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .windowInsetsBottomHeight(WindowInsets.navigationBars.exclude(WindowInsets.ime))
+                        .windowInsetsBottomHeight(WindowInsets.bottomSafeChrome.exclude(WindowInsets.ime))
                         .background(resolvedBottomBarColor)
                 )
             }
@@ -629,11 +644,7 @@ private fun PwaSlimHeaderBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .windowInsetsPadding(
-                        WindowInsets.displayCutout
-                            .union(WindowInsets.navigationBars)
-                            .only(WindowInsetsSides.Horizontal)
-                    )
+                    .windowInsetsPadding(WindowInsets.horizontalSafeChrome)
                     .heightIn(min = 48.dp)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -825,7 +836,7 @@ private fun PwaPopupOverlay(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .windowInsetsPadding(WindowInsets.topAppBarSafeChrome)
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -857,7 +868,8 @@ private fun PwaPopupOverlay(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .navigationBarsPadding()
+                        .windowInsetsPadding(WindowInsets.horizontalSafeChrome)
+                        .windowInsetsPadding(WindowInsets.bottomSafeChrome)
                         .imePadding(),
                     factory = { ctx ->
                         WebViewContainer(ctx).apply {

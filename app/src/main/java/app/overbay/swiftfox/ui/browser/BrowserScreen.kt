@@ -20,13 +20,15 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import app.overbay.swiftfox.ui.components.bottomSafeChrome
+import app.overbay.swiftfox.ui.components.horizontalSafeChrome
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
@@ -1193,7 +1195,8 @@ private fun RootBrowserSnackbarHost(
     SnackbarHost(
         hostState = snackbarHostState,
         modifier = modifier
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.horizontalSafeChrome)
+            .windowInsetsPadding(WindowInsets.bottomSafeChrome)
             .imePadding()
             .padding(start = 16.dp, end = 16.dp, bottom = snackbarBottomPadding)
     )

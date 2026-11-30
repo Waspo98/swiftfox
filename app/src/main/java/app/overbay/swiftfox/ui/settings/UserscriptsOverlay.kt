@@ -39,7 +39,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.material3.Scaffold
+import androidx.compose.ui.platform.LocalLayoutDirection
+import app.overbay.swiftfox.ui.components.safeChrome
+import app.overbay.swiftfox.ui.components.topAppBarSafeChrome
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -122,10 +128,13 @@ fun UserscriptsOverlay(
         pendingDeleteId?.let { id -> scripts.firstOrNull { it.id == id } }
     }
 
+    val layoutDirection = LocalLayoutDirection.current
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeChrome,
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets.topAppBarSafeChrome,
                 title = {
                     Text(
                         text = "Userscripts",
@@ -150,7 +159,11 @@ fun UserscriptsOverlay(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = innerPadding.calculateTopPadding())
+                .padding(
+                    start = innerPadding.calculateStartPadding(layoutDirection),
+                    top = innerPadding.calculateTopPadding(),
+                    end = innerPadding.calculateEndPadding(layoutDirection)
+                )
         ) {
             if (!userscriptsEnabled) {
                 Surface(

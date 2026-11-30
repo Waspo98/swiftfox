@@ -15,7 +15,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.imePadding
+import app.overbay.swiftfox.ui.components.safeChrome
+import app.overbay.swiftfox.ui.components.topAppBarSafeChrome
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -202,9 +206,11 @@ fun FxAAuthWebViewOverlay(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeChrome,
         topBar = {
             Column {
                 TopAppBar(
+                    windowInsets = WindowInsets.topAppBarSafeChrome,
                     title = {
                         Text(
                             text = "Mozilla Account Sign-In",
@@ -239,6 +245,7 @@ fun FxAAuthWebViewOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .imePadding()
         ) {
             AndroidView(

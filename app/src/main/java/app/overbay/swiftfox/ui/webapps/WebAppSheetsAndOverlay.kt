@@ -11,7 +11,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.platform.LocalLayoutDirection
+import app.overbay.swiftfox.ui.components.safeChrome
+import app.overbay.swiftfox.ui.components.topAppBarSafeChrome
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -597,10 +603,13 @@ fun WebAppsOverlay(
         }
     }
 
+    val layoutDirection = LocalLayoutDirection.current
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeChrome,
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets.topAppBarSafeChrome,
                 title = { Text("Web Apps") },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
@@ -646,7 +655,11 @@ fun WebAppsOverlay(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = innerPadding.calculateTopPadding())
+                    .padding(
+                        start = innerPadding.calculateStartPadding(layoutDirection),
+                        top = innerPadding.calculateTopPadding(),
+                        end = innerPadding.calculateEndPadding(layoutDirection)
+                    )
                     .consumeWindowInsets(innerPadding)
                     .imePadding()
             ) {
@@ -676,7 +689,7 @@ fun WebAppsOverlay(
                         start = 16.dp,
                         end = 16.dp,
                         top = 8.dp,
-                        bottom = 24.dp
+                        bottom = innerPadding.calculateBottomPadding() + 24.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()

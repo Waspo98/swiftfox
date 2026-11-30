@@ -33,7 +33,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material3.Scaffold
+import app.overbay.swiftfox.ui.components.safeChrome
+import app.overbay.swiftfox.ui.components.topAppBarSafeChrome
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -121,8 +124,10 @@ fun QrPairingOverlay(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeChrome,
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets.topAppBarSafeChrome,
                 title = {
                     Text(
                         text = "Pair with Firefox / Zen",

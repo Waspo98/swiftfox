@@ -23,7 +23,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.platform.LocalLayoutDirection
+import app.overbay.swiftfox.ui.components.safeChrome
+import app.overbay.swiftfox.ui.components.topAppBarSafeChrome
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -479,14 +485,17 @@ fun ReaderModeOverlay(
             ?: "Reader"
     }
 
+    val layoutDirection = LocalLayoutDirection.current
     Scaffold(
         modifier = Modifier.drawBehind {
             drawRect(animatedBackgroundState.value)
         },
         containerColor = Color.Transparent,
         contentColor = palette.onBackground,
+        contentWindowInsets = WindowInsets.safeChrome,
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets.topAppBarSafeChrome,
                 title = {
                     Text(
                         text = "$sourceLabel · ${article.readingTimeMinutes} min read",
@@ -547,8 +556,8 @@ fun ReaderModeOverlay(
                         .fillMaxWidth()
                         .fillMaxHeight(),
                     contentPadding = PaddingValues(
-                        start = 20.dp,
-                        end = 20.dp,
+                        start = 20.dp + innerPadding.calculateStartPadding(layoutDirection),
+                        end = 20.dp + innerPadding.calculateEndPadding(layoutDirection),
                         top = 16.dp,
                         bottom = 24.dp + innerPadding.calculateBottomPadding()
                     ),

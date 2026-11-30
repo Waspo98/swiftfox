@@ -9,19 +9,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
+import app.overbay.swiftfox.ui.components.safeChrome
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import app.overbay.swiftfox.ui.browser.BrowserUiState
 import app.overbay.swiftfox.ui.browser.EmphasizedDecelerateEasing
@@ -89,6 +90,15 @@ fun SpacesSidebar(
         }
     }
 
+    val layoutDirection = LocalLayoutDirection.current
+    val dockedStartInsetDp = if (isOverlayDrawer) {
+        0.dp
+    } else {
+        WindowInsets.safeChrome
+            .only(WindowInsetsSides.Start)
+            .asPaddingValues()
+            .calculateStartPadding(layoutDirection)
+    }
     val expandedWidth = if (state.windowState.windowWidthDp < 780) 232.dp else 264.dp
     val targetWidth = if (expanded) expandedWidth else 72.dp
     val animatedWidthState = animateDpAsState(
@@ -96,7 +106,7 @@ fun SpacesSidebar(
         animationSpec = if (reduceMotion) snap() else tween(260, easing = EmphasizedDecelerateEasing),
         label = "arc_sidebar_width"
     )
-    val contentTargetWidth = if (isEffectiveExpanded) expandedWidth else 72.dp
+    val contentTargetWidth = (if (isEffectiveExpanded) expandedWidth else 72.dp) + dockedStartInsetDp
 
     val containerModifier = if (isOverlayDrawer) {
         modifier
@@ -106,7 +116,7 @@ fun SpacesSidebar(
     } else {
         modifier
             .layout { measurable, constraints ->
-                val widthPx = animatedWidthState.value.roundToPx().coerceIn(
+                val widthPx = (animatedWidthState.value + dockedStartInsetDp).roundToPx().coerceIn(
                     constraints.minWidth,
                     constraints.maxWidth
                 )
@@ -155,9 +165,15 @@ fun SpacesSidebar(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
-                    .statusBarsPadding()
-                    .then(if (!bottomBarPresent) Modifier.navigationBarsPadding() else Modifier)
+                    .windowInsetsPadding(
+                        WindowInsets.safeChrome.only(
+                            if (bottomBarPresent) {
+                                WindowInsetsSides.Top + WindowInsetsSides.Start
+                            } else {
+                                WindowInsetsSides.Top + WindowInsetsSides.Start + WindowInsetsSides.Bottom
+                            }
+                        )
+                    )
                     .padding(
                         horizontal = when {
                             isOverlayDrawer -> 14.dp

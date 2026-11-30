@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,12 +15,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import app.overbay.swiftfox.ui.components.bottomSafeChrome
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -203,13 +204,18 @@ fun StartPageContent(
         enabled = isReorderingSpaces
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
+        val contentMaxWidth = if (isUnfolded) 720.dp else 540.dp
+        val effectiveContentWidthDp = minOf(maxWidth.value.toInt().coerceAtLeast(0), contentMaxWidth.value.toInt())
+        val tileColumns = resolveStartPageTileColumns(effectiveContentWidthDp)
+        val jumpBackInColumns = resolveJumpBackInColumns(effectiveContentWidthDp)
+
         Column(
             modifier = Modifier
-                .widthIn(max = if (isUnfolded) 720.dp else 540.dp)
+                .widthIn(max = contentMaxWidth)
                 .fillMaxWidth()
                 .verticalScroll(
                     state = rememberScrollState(),
@@ -405,7 +411,7 @@ fun StartPageContent(
                     )
 
                     if (isReorderingRow) {
-                        val columns = if (isUnfolded) 5 else 4
+                        val columns = tileColumns
                         when (rowReorderMode) {
                             StartPageRowReorderMode.ESSENTIALS -> {
                                 val rows = displayedEssentials.chunked(columns)
@@ -789,12 +795,12 @@ fun StartPageContent(
                         }
                     }
 
-                    cards.chunked(2).forEach { pair ->
+                    cards.chunked(jumpBackInColumns).forEach { rowCards ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            pair.forEach { card ->
+                            rowCards.forEach { card ->
                                 Surface(
                                     onClick = card.onClick,
                                     shape = RoundedCornerShape(18.dp),
@@ -844,7 +850,7 @@ fun StartPageContent(
                                     }
                                 }
                             }
-                            if (pair.size == 1) {
+                            repeat(jumpBackInColumns - rowCards.size) {
                                 Spacer(Modifier.weight(1f))
                             }
                         }
@@ -852,7 +858,7 @@ fun StartPageContent(
                 }
             }
             if (addBottomNavInset) {
-                Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.bottomSafeChrome))
             }
         }
     }
@@ -870,4 +876,16 @@ fun StartPageContent(
         onEnterSpacesReorderMode = { isReorderingSpaces = true },
         itemCallbacks = itemCallbacks
     )
+}
+
+internal fun resolveStartPageTileColumns(availableWidthDp: Int): Int = when {
+    availableWidthDp < 340 -> 3
+    availableWidthDp < 540 -> 4
+    else -> 5
+}
+
+internal fun resolveJumpBackInColumns(availableWidthDp: Int): Int = when {
+    availableWidthDp < 320 -> 1
+    availableWidthDp < 600 -> 2
+    else -> 3
 }

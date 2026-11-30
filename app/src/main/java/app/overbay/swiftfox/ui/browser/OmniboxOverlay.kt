@@ -8,18 +8,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import app.overbay.swiftfox.ui.components.horizontalSafeChrome
+import app.overbay.swiftfox.ui.components.safeChrome
+import app.overbay.swiftfox.ui.components.topSafeChrome
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -327,15 +326,9 @@ fun OmniboxOverlay(
     val pillCornerPx = with(density) { 28.dp.toPx() }
     val oneDpPx = with(density) { 1.dp.toPx() }
 
-    val statusBarTopPx = WindowInsets.statusBars.getTop(density)
-    val leftInsetPx = maxOf(
-        WindowInsets.displayCutout.getLeft(density, layoutDirection),
-        WindowInsets.navigationBars.getLeft(density, layoutDirection)
-    )
-    val rightInsetPx = maxOf(
-        WindowInsets.displayCutout.getRight(density, layoutDirection),
-        WindowInsets.navigationBars.getRight(density, layoutDirection)
-    )
+    val statusBarTopPx = WindowInsets.topSafeChrome.getTop(density)
+    val leftInsetPx = WindowInsets.horizontalSafeChrome.getLeft(density, layoutDirection)
+    val rightInsetPx = WindowInsets.horizontalSafeChrome.getRight(density, layoutDirection)
     val horizontalMarginPx = with(density) { 16.dp.roundToPx() }
     val topMarginPx = with(density) { 10.dp.roundToPx() }
     val targetPillHeightPx = with(density) { 52.dp.roundToPx() }
@@ -376,8 +369,7 @@ fun OmniboxOverlay(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeChrome)
                 .imePadding()
                 .padding(top = 72.dp)
                 .graphicsLayer {

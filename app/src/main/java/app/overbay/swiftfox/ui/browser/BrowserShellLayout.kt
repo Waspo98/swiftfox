@@ -28,17 +28,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -75,6 +78,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -85,6 +89,10 @@ import app.overbay.swiftfox.data.prefs.ToolbarPlacement
 import app.overbay.swiftfox.engine.SwiftfoxWebView
 import app.overbay.swiftfox.features.omnibox.OmniboxSearchScope
 import app.overbay.swiftfox.features.reader.ReaderArticle
+import app.overbay.swiftfox.ui.components.bottomSafeChrome
+import app.overbay.swiftfox.ui.components.horizontalSafeChromeForEdges
+import app.overbay.swiftfox.ui.components.safeChrome
+import app.overbay.swiftfox.ui.components.topSafeChrome
 import app.overbay.swiftfox.ui.tabs.SpacesSidebar
 import app.overbay.swiftfox.ui.tabs.WorkspaceItemCallbacks
 import app.overbay.swiftfox.ui.theme.rememberReduceMotion
@@ -251,10 +259,43 @@ internal fun BrowserShellLayout(
             placement == ToolbarPlacement.TOP ||
                 (placement == ToolbarPlacement.SPLIT && !isStartPage)
         )
+        val hasDockedSidebar = showUnfoldedSidebar && !hideChrome
+        val hasSideRail = !hideChrome && placement == ToolbarPlacement.SIDE_RAIL
+        val barHorizontalInsets = WindowInsets.horizontalSafeChromeForEdges(
+            includeStart = !hasDockedSidebar,
+            includeEnd = !hasSideRail
+        )
+        val contentHorizontalInsets = if (hideChrome) {
+            WindowInsets(0, 0, 0, 0)
+        } else {
+            barHorizontalInsets
+        }
+        val layoutDirection = LocalLayoutDirection.current
+        val sidebarStartInsetDp = if (hasDockedSidebar) {
+            WindowInsets.safeChrome
+                .only(WindowInsetsSides.Start)
+                .asPaddingValues()
+                .calculateStartPadding(layoutDirection)
+                .value
+                .toInt()
+        } else {
+            0
+        }
+        val sidebarOccupiedWidthDp = if (hasDockedSidebar) {
+            (if (state.isUnfoldedRailExpanded) {
+                if (state.windowState.windowWidthDp < 780) 232 else 264
+            } else {
+                72
+            }) + sidebarStartInsetDp
+        } else {
+            0
+        }
+        val availableBrowserWidthDp = (state.windowState.windowWidthDp - sidebarOccupiedWidthDp).coerceAtLeast(0)
+        val showInlineTopNav = posture == DevicePosture.UNFOLDED && availableBrowserWidthDp >= 520
 
         Row(modifier = Modifier.fillMaxSize()) {
             // Optional collapsible Arc/Zen vertical Spaces sidebar when unfolded
-            if (showUnfoldedSidebar && !hideChrome) {
+            if (hasDockedSidebar) {
                 SpacesSidebar(
                     state = state,
                     expanded = state.isUnfoldedRailExpanded,
@@ -296,7 +337,7 @@ internal fun BrowserShellLayout(
                         Spacer(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .windowInsetsTopHeight(WindowInsets.statusBars)
+                                .windowInsetsTopHeight(WindowInsets.topSafeChrome)
                                 .background(stripColor)
                         )
                     }
@@ -309,6 +350,7 @@ internal fun BrowserShellLayout(
                     ) {
                         FindInPageBar(
                             state = state.findInPage,
+                            horizontalInsets = barHorizontalInsets,
                             onQueryChange = onFindQueryChange,
                             onFindNext = onFindNext,
                             onClose = onCloseFind
@@ -323,11 +365,12 @@ internal fun BrowserShellLayout(
                                     state = state,
                                     activeTabProgressFlow = activeTabProgressFlow,
                                     isTop = true,
-                                    showInlineNav = posture == DevicePosture.UNFOLDED,
+                                    showInlineNav = showInlineTopNav,
                                     showTrailingActions = true,
                                     showUrlPill = !isStartPage,
                                     showSidebarToggle = posture == DevicePosture.FOLDED,
                                     isSidebarOpen = state.isFoldedSidebarOpen,
+                                    horizontalInsets = barHorizontalInsets,
                                     hideUrlPillProvider = {
                                         hiddenOmniboxAnchor == OmniboxAnchor.TOP_BAR &&
                                             omniboxMorphProgressProvider() > 0.001f
@@ -354,6 +397,7 @@ internal fun BrowserShellLayout(
                                         isTop = true,
                                         showInlineNav = false,
                                         showTrailingActions = false,
+                                        horizontalInsets = barHorizontalInsets,
                                         hideUrlPillProvider = {
                                             hiddenOmniboxAnchor == OmniboxAnchor.TOP_BAR &&
                                                 omniboxMorphProgressProvider() > 0.001f
@@ -387,6 +431,7 @@ internal fun BrowserShellLayout(
                                     } else {
                                         profile.showSpacesSidebar && state.isUnfoldedRailExpanded
                                     },
+                                    horizontalInsets = barHorizontalInsets,
                                     onToggleSidebar = onToggleWorkspaceSidebar,
                                     onShareActiveTab = onShareActiveTab,
                                     onCreateTab = onCreateTab,
@@ -405,6 +450,7 @@ internal fun BrowserShellLayout(
                                     showUrlPill = !isStartPage,
                                     showSidebarToggle = posture == DevicePosture.FOLDED,
                                     isSidebarOpen = state.isFoldedSidebarOpen,
+                                    horizontalInsets = barHorizontalInsets,
                                     hideUrlPillProvider = {
                                         hiddenOmniboxAnchor == OmniboxAnchor.BOTTOM_BAR &&
                                             omniboxMorphProgressProvider() > 0.001f
@@ -430,7 +476,9 @@ internal fun BrowserShellLayout(
                 content = {
                     AnimatedContent(
                         targetState = currentTabId,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(contentHorizontalInsets),
                         transitionSpec = {
                             when {
                                 reduceMotion || navTracker.lastFullscreenOverlayOpen ->
@@ -489,7 +537,11 @@ internal fun BrowserShellLayout(
                     }
                 },
                 hudOverlay = {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(contentHorizontalInsets)
+                    ) {
                         if (!hideChrome && pullToRefreshVisualState != null) {
                             PullToRefreshIndicatorOverlay(
                                 visualState = pullToRefreshVisualState,
@@ -608,7 +660,13 @@ internal fun BrowserShellLayout(
                                 onDismiss = onDismissLoadError,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .then(if (!hasBottomToolbar) Modifier.navigationBarsPadding() else Modifier)
+                                    .then(
+                                        if (!hasBottomToolbar) {
+                                            Modifier.windowInsetsPadding(WindowInsets.bottomSafeChrome)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .padding(horizontal = 16.dp, vertical = 12.dp)
                             )
                         }
@@ -633,7 +691,13 @@ internal fun BrowserShellLayout(
                             },
                             modifier = Modifier
                                 .align(if (dockZapperTop) Alignment.TopCenter else Alignment.BottomCenter)
-                                .then(if (!dockZapperTop && !hasBottomToolbar) Modifier.navigationBarsPadding() else Modifier),
+                                .then(
+                                    if (!dockZapperTop && !hasBottomToolbar) {
+                                        Modifier.windowInsetsPadding(WindowInsets.bottomSafeChrome)
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
                             label = "zapper_hud_visibility"
                         ) {
                             ZapperHudOverlay(

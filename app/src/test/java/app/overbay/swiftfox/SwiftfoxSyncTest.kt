@@ -109,6 +109,7 @@ class SwiftfoxSyncTest {
             swipeUrlBarSwitchTabs = false,
             hideToolbarsOnScroll = false,
             confirmClosePinnedOnSecondTap = false,
+            confirmExitOnBack = false,
             tabAutoClearDuration = TabAutoClearDuration.HOURS_48,
             backgroundMediaEnabled = true,
             pictureInPictureEnabled = true,
@@ -131,6 +132,7 @@ class SwiftfoxSyncTest {
         assertTrue(decoded.settings.backgroundMediaEnabled)
         assertTrue(decoded.settings.pictureInPictureEnabled)
         assertTrue(decoded.settings.blockThirdPartyCookies)
+        assertFalse(decoded.settings.confirmExitOnBack)
     }
 
     @Test
@@ -138,6 +140,7 @@ class SwiftfoxSyncTest {
         val defaults = BrowserSettings()
         assertFalse(defaults.backgroundMediaEnabled)
         assertFalse(defaults.pictureInPictureEnabled)
+        assertTrue(defaults.confirmExitOnBack)
 
         val legacyRecord = buildJsonObject {
             put("id", JsonPrimitive(SwiftfoxSyncCodec.SETTINGS_BSO_ID))

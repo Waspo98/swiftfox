@@ -62,7 +62,9 @@ internal fun BrowserViewModel.selectSpaceImpl(spaceId: String) {
                 isReaderLoading = false,
                 externalAppPrompt = null,
                 httpsErrorPrompt = null,
-                permissionPrompt = null
+                permissionPrompt = null,
+                immediateExternalReturnTabId = null,
+                isExitConfirmDialogVisible = false
             )
         }
         pool.setActiveTab(nextTabId)
@@ -80,7 +82,9 @@ internal fun BrowserViewModel.selectSpaceImpl(spaceId: String) {
                 isReaderLoading = false,
                 externalAppPrompt = null,
                 httpsErrorPrompt = null,
-                permissionPrompt = null
+                permissionPrompt = null,
+                immediateExternalReturnTabId = null,
+                isExitConfirmDialogVisible = false
             )
         }
         if (!keepCurrentStartPage) {
@@ -115,7 +119,9 @@ internal fun BrowserViewModel.togglePrivateViewImpl(enabled: Boolean) {
                     isReaderLoading = false,
                     externalAppPrompt = null,
                     httpsErrorPrompt = null,
-                    permissionPrompt = null
+                    permissionPrompt = null,
+                    immediateExternalReturnTabId = null,
+                    isExitConfirmDialogVisible = false
                 )
             }
             pool.setActiveTab(nextTabId)
@@ -923,7 +929,9 @@ internal fun BrowserViewModel.promoteOrAddTabToEssentials(tab: BrowserTabUi) {
                             essentialId = essential.id,
                             spaceId = resolvedSpaceId,
                             pinnedUrl = tab.url,
-                            customTitle = essential.title
+                            customTitle = essential.title,
+                            parentTabId = null,
+                            openedFromExternalApp = false
                         )
                     } else {
                         it
@@ -931,6 +939,11 @@ internal fun BrowserViewModel.promoteOrAddTabToEssentials(tab: BrowserTabUi) {
                 }
             } else {
                 current.tabs
+            },
+            immediateExternalReturnTabId = if (shouldConvertInPlace && current.immediateExternalReturnTabId == tab.id) {
+                null
+            } else {
+                current.immediateExternalReturnTabId
             }
         )
     }

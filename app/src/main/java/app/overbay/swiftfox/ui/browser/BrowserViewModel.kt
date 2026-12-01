@@ -150,7 +150,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     internal val startupTabReconciliationDone = AtomicBoolean(false)
     internal var hasReceivedInitialPosture = false
     internal var hasAskedNotificationPermission = false
-    internal val pendingIncomingUrls = mutableListOf<String>()
+    internal data class PendingIncomingIntent(
+        val url: String,
+        val isExternalApp: Boolean
+    )
+
+    internal val pendingIncomingIntents = mutableListOf<PendingIncomingIntent>()
     internal val pendingProgrammaticHttpsUpgrades = ConcurrentHashMap<String, Pair<String, String>>()
     internal val lastRecordedHistoryUrlByTab = ConcurrentHashMap<String, String>()
     internal val lastRecordedHistoryTitleByTab = ConcurrentHashMap<String, String>()
@@ -401,6 +406,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setSwipeUrlBarSwitchTabs(enabled: Boolean) = viewModelScope.launch { prefs.setSwipeUrlBarSwitchTabs(enabled) }
     fun setHideToolbarsOnScroll(enabled: Boolean) = viewModelScope.launch { prefs.setHideToolbarsOnScroll(enabled) }
     fun setConfirmClosePinnedOnSecondTap(enabled: Boolean) = viewModelScope.launch { prefs.setConfirmClosePinnedOnSecondTap(enabled) }
+    fun setConfirmExitOnBack(enabled: Boolean) = viewModelScope.launch { prefs.setConfirmExitOnBack(enabled) }
     fun setTabAutoClearDuration(duration: TabAutoClearDuration) = viewModelScope.launch { prefs.setTabAutoClearDuration(duration) }
     fun setBackgroundMediaEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setBackgroundMediaEnabled(enabled) }
     fun setPictureInPictureEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setPictureInPictureEnabled(enabled) }
@@ -413,6 +419,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onAppBackgrounded() {
+        _uiState.update {
+            if (it.immediateExternalReturnTabId != null || it.isExitConfirmDialogVisible) {
+                it.copy(
+                    immediateExternalReturnTabId = null,
+                    isExitConfirmDialogVisible = false
+                )
+            } else {
+                it
+            }
+        }
         val activeId = _uiState.value.activeTabId
         if (activeId != null) {
             touchTabLastAccessed(activeId, persistIfNormal = true)
@@ -471,8 +487,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         essentialId: String? = null,
         zenPinnedId: String? = null,
         pinnedUrl: String? = null,
-        folderId: String? = null
-    ): BrowserTabUi = createTabImpl(url, isPrivate, spaceId, selectImmediately, isPopupWindow, parentTabId, closeFoldedSidebar, closeTabSwitcher, dismissAllOverlays, isPinned, customIcon, customTitle, essentialId, zenPinnedId, pinnedUrl, folderId)
+        folderId: String? = null,
+        openedFromExternalApp: Boolean = false
+    ): BrowserTabUi = createTabImpl(url, isPrivate, spaceId, selectImmediately, isPopupWindow, parentTabId, closeFoldedSidebar, closeTabSwitcher, dismissAllOverlays, isPinned, customIcon, customTitle, essentialId, zenPinnedId, pinnedUrl, folderId, openedFromExternalApp)
 
     fun selectTab(tabId: String) = selectTabImpl(tabId)
 
@@ -612,6 +629,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun applyOmniboxSuggestionQuery(query: String) = applyOmniboxSuggestionQueryImpl(query)
 
     fun goBack(): Boolean = goBackImpl()
+
+    fun handleSystemBackNavigation(): SystemBackOutcome = handleSystemBackNavigationImpl()
+
+    fun showExitConfirmDialog() {
+        _uiState.update { it.copy(isExitConfirmDialogVisible = true) }
+    }
+
+    fun dismissExitConfirmDialog() {
+        _uiState.update { it.copy(isExitConfirmDialogVisible = false) }
+    }
 
     fun goForward() = goForwardImpl()
 

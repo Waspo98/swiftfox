@@ -76,6 +76,7 @@ data class BrowserTabUi(
     val sortOrder: Int = 0,
     val isPopupWindow: Boolean = false,
     val parentTabId: String? = null,
+    val openedFromExternalApp: Boolean = false,
     val isLoading: Boolean = false,
     val progress: Int = 0,
     val canGoBack: Boolean = false,
@@ -161,7 +162,9 @@ data class BrowserUiState(
     val fxaAuthUrl: String? = null,
     val isQrPairingOpen: Boolean = false,
     val pwaCandidatesByTab: Map<String, PageInstallCandidate> = emptyMap(),
-    val installSheetCandidate: PageInstallCandidate? = null
+    val installSheetCandidate: PageInstallCandidate? = null,
+    val immediateExternalReturnTabId: String? = null,
+    val isExitConfirmDialogVisible: Boolean = false
 ) {
     val activeTabPwaCandidate: PageInstallCandidate?
         get() = activeTab?.id?.let { pwaCandidatesByTab[it] }
@@ -174,7 +177,13 @@ data class BrowserUiState(
     val canActiveTabGoBack: Boolean
         get() {
             val tab = activeTab ?: return false
-            return tab.canGoBack || WorkspaceTabResolver.resolveBackCloseTargetTab(this) != null
+            return tab.canGoBack || WorkspaceTabResolver.resolveBackCloseAction(this) != null
+        }
+
+    val canImmediateExternalBackExit: Boolean
+        get() {
+            val tab = activeTab ?: return false
+            return !tab.canGoBack && WorkspaceTabResolver.isImmediateExternalReturnTab(this)
         }
 
     val visibleTabs: List<BrowserTabUi>

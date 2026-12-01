@@ -559,6 +559,7 @@ private fun searchGesturesSummary(settings: BrowserSettings): String = buildList
         if (settings.searchSuggestionsEnabled) add("Suggestions")
         if (settings.swipeUrlBarSwitchTabs) add("URL swipes")
         if (settings.pullToRefreshEnabled) add("Pull to refresh")
+        if (settings.confirmExitOnBack) add("Confirm exit")
     }
     if (gestures.isNotEmpty()) {
         add(gestures.joinToString(", "))

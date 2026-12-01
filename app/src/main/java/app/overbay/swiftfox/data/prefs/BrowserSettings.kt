@@ -254,6 +254,7 @@ data class BrowserSettings(
     val swipeUrlBarSwitchTabs: Boolean = true,
     val hideToolbarsOnScroll: Boolean = true,
     val confirmClosePinnedOnSecondTap: Boolean = true,
+    val confirmExitOnBack: Boolean = true,
     val tabAutoClearDuration: TabAutoClearDuration = TabAutoClearDuration.WEEK_1,
     val backgroundMediaEnabled: Boolean = false,
     val pictureInPictureEnabled: Boolean = false,

@@ -263,6 +263,7 @@ object SwiftfoxSyncCodec {
             put("swipeUrlBarSwitchTabs", JsonPrimitive(settings.swipeUrlBarSwitchTabs))
             put("hideToolbarsOnScroll", JsonPrimitive(settings.hideToolbarsOnScroll))
             put("confirmClosePinnedOnSecondTap", JsonPrimitive(settings.confirmClosePinnedOnSecondTap))
+            put("confirmExitOnBack", JsonPrimitive(settings.confirmExitOnBack))
             put("tabAutoClearDuration", JsonPrimitive(settings.tabAutoClearDuration.name))
             put("backgroundMediaEnabled", JsonPrimitive(settings.backgroundMediaEnabled))
             put("pictureInPictureEnabled", JsonPrimitive(settings.pictureInPictureEnabled))
@@ -633,6 +634,8 @@ object SwiftfoxSyncCodec {
             hideToolbarsOnScroll = boolOrNull(data["hideToolbarsOnScroll"]) ?: defaults.hideToolbarsOnScroll,
             confirmClosePinnedOnSecondTap = boolOrNull(data["confirmClosePinnedOnSecondTap"])
                 ?: defaults.confirmClosePinnedOnSecondTap,
+            confirmExitOnBack = boolOrNull(data["confirmExitOnBack"])
+                ?: defaults.confirmExitOnBack,
             tabAutoClearDuration = parseEnum(
                 stringOrNull(data["tabAutoClearDuration"]),
                 defaults.tabAutoClearDuration

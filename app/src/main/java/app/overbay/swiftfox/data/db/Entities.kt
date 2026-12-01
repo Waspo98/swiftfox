@@ -72,7 +72,8 @@ data class TabEntity(
     val zenPinnedId: String? = null,
     val isUnloaded: Boolean = false,
     val pinnedUrl: String? = null,
-    val folderId: String? = null
+    val folderId: String? = null,
+    val openedFromExternalApp: Boolean = false
 )
 
 @Entity(

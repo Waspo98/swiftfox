@@ -132,7 +132,13 @@ internal fun BrowserViewModel.applyTabSelectionTransition(
         externalAppPrompt = if (selectImmediately) null else state.externalAppPrompt,
         httpsErrorPrompt = if (selectImmediately) null else state.httpsErrorPrompt,
         permissionPrompt = if (selectImmediately) null else state.permissionPrompt,
-        pendingPinCloseTarget = if (selectImmediately) null else state.pendingPinCloseTarget
+        pendingPinCloseTarget = if (selectImmediately) null else state.pendingPinCloseTarget,
+        immediateExternalReturnTabId = if (selectImmediately && selectedTabId != state.immediateExternalReturnTabId) {
+            null
+        } else {
+            state.immediateExternalReturnTabId
+        },
+        isExitConfirmDialogVisible = if (selectImmediately) false else state.isExitConfirmDialogVisible
     )
 }
 
@@ -152,7 +158,8 @@ internal fun BrowserViewModel.createTabImpl(
     essentialId: String? = null,
     zenPinnedId: String? = null,
     pinnedUrl: String? = null,
-    folderId: String? = null
+    folderId: String? = null,
+    openedFromExternalApp: Boolean = false
 ): BrowserTabUi {
     if (selectImmediately) {
         stopActiveZapperIfRunning()
@@ -262,6 +269,7 @@ internal fun BrowserViewModel.createTabImpl(
         sortOrder = tabSortOrder,
         isPopupWindow = isPopupWindow,
         parentTabId = parentTabId,
+        openedFromExternalApp = openedFromExternalApp && !isPrivate && !effectivePinned && !isBoundWorkspace,
         resolvedSiteMode = resolvedMode,
         lastAccessedAt = System.currentTimeMillis()
     )
@@ -382,7 +390,13 @@ internal fun BrowserViewModel.selectTabImpl(tabId: String) {
             externalAppPrompt = if (previousActive != tabId) null else state.externalAppPrompt,
             httpsErrorPrompt = if (previousActive != tabId) null else state.httpsErrorPrompt,
             permissionPrompt = if (previousActive != tabId) null else state.permissionPrompt,
-            pendingPinCloseTarget = null
+            pendingPinCloseTarget = null,
+            immediateExternalReturnTabId = if (tabId != state.immediateExternalReturnTabId) {
+                null
+            } else {
+                state.immediateExternalReturnTabId
+            },
+            isExitConfirmDialogVisible = false
         )
     }
     if (!target.isPrivate) {
@@ -561,7 +575,13 @@ internal fun BrowserViewModel.closeTabInternal(
             findInPage = if (wasActive) FindInPageState() else current.findInPage,
             externalAppPrompt = if (current.externalAppPrompt?.tabId == tabId || wasActive) null else current.externalAppPrompt,
             httpsErrorPrompt = if (current.httpsErrorPrompt?.tabId == tabId || wasActive) null else current.httpsErrorPrompt,
-            permissionPrompt = if (current.permissionPrompt?.tabId == tabId || wasActive) null else current.permissionPrompt
+            permissionPrompt = if (current.permissionPrompt?.tabId == tabId || wasActive) null else current.permissionPrompt,
+            immediateExternalReturnTabId = if (current.immediateExternalReturnTabId == tabId || wasActive) {
+                null
+            } else {
+                current.immediateExternalReturnTabId
+            },
+            isExitConfirmDialogVisible = false
         )
     }
     // Clean up after _uiState has dropped the closing tab (and any superseded recentlyClosedTab)

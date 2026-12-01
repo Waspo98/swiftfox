@@ -68,6 +68,7 @@ import app.overbay.swiftfox.features.omnibox.OmniboxEngine
 import app.overbay.swiftfox.features.omnibox.OmniboxSuggestion
 import app.overbay.swiftfox.features.reader.ReaderArticle
 import app.overbay.swiftfox.ui.components.ContextMenuBottomSheet
+import app.overbay.swiftfox.ui.components.ExitBrowserConfirmationDialog
 import app.overbay.swiftfox.ui.components.ExternalAppDialog
 import app.overbay.swiftfox.ui.components.HttpsFallbackDialog
 import app.overbay.swiftfox.ui.components.SitePermissionDialog
@@ -103,7 +104,8 @@ fun BrowserScreen(
     onPrintPage: () -> Unit,
     onEnterPip: () -> Unit,
     onOpenDefaultBrowserSettings: () -> Unit,
-    onExitFullscreenVideo: () -> Unit
+    onExitFullscreenVideo: () -> Unit,
+    onExitApp: () -> Unit
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -160,7 +162,9 @@ fun BrowserScreen(
         state.activeOverlay != BrowserOverlay.NONE ||
         state.isFoldedSidebarOpen ||
         state.findInPage.visible ||
-        state.canActiveTabGoBack
+        state.canActiveTabGoBack ||
+        state.canImmediateExternalBackExit ||
+        state.settings.confirmExitOnBack
 
     BackHandler(enabled = shouldHandleBack) {
         // Match visual Z-order: top-most visible overlay/sheet closes before drawer/WebView underneath
@@ -176,7 +180,14 @@ fun BrowserScreen(
             state.isFoldedSidebarOpen -> viewModel.setFoldedSidebarOpen(false)
             state.zapper.isActive -> viewModel.stopElementZapper()
             state.findInPage.visible -> viewModel.closeFindInPage()
-            else -> viewModel.goBack()
+            else -> {
+                when (viewModel.handleSystemBackNavigation()) {
+                    SystemBackOutcome.CONSUMED -> Unit
+                    SystemBackOutcome.EXIT_TO_CALLING_APP -> onExitApp()
+                    SystemBackOutcome.CONFIRM_EXIT -> viewModel.showExitConfirmDialog()
+                    SystemBackOutcome.EXIT_IMMEDIATELY -> onExitApp()
+                }
+            }
         }
     }
 
@@ -1071,6 +1082,16 @@ fun BrowserScreen(
                 target = target,
                 onDismiss = { viewModel.dismissPendingPinClose() },
                 onConfirm = { dontShowAgain -> viewModel.confirmClosePendingPinTab(dontShowAgain) }
+            )
+        }
+
+        if (state.isExitConfirmDialogVisible) {
+            ExitBrowserConfirmationDialog(
+                onDismiss = { viewModel.dismissExitConfirmDialog() },
+                onConfirmExit = {
+                    viewModel.dismissExitConfirmDialog()
+                    onExitApp()
+                }
             )
         }
 

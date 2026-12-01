@@ -242,7 +242,8 @@ class MainActivity : ComponentActivity() {
                         onPrintPage = { printCurrentPage() },
                         onEnterPip = { enterSwiftfoxPip() },
                         onOpenDefaultBrowserSettings = { requestDefaultBrowserRole() },
-                        onExitFullscreenVideo = { exitFullscreenVideo() }
+                        onExitFullscreenVideo = { exitFullscreenVideo() },
+                        onExitApp = { moveTaskToBack(true) }
                     )
                 }
             }

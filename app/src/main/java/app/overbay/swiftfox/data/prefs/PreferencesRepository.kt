@@ -69,6 +69,7 @@ class PreferencesRepository(private val context: Context) {
         val SWIPE_URL_BAR_TABS = booleanPreferencesKey("swipe_url_bar_tabs")
         val HIDE_TOOLBARS_ON_SCROLL = booleanPreferencesKey("hide_toolbars_on_scroll")
         val CONFIRM_CLOSE_PINNED_SECOND_TAP = booleanPreferencesKey("confirm_close_pinned_second_tap")
+        val CONFIRM_EXIT_ON_BACK = booleanPreferencesKey("confirm_exit_on_back")
         val TAB_AUTO_CLEAR_DURATION = stringPreferencesKey("tab_auto_clear_duration")
         val BACKGROUND_MEDIA = booleanPreferencesKey("background_media")
         val PICTURE_IN_PICTURE = booleanPreferencesKey("picture_in_picture")
@@ -149,6 +150,7 @@ class PreferencesRepository(private val context: Context) {
                 swipeUrlBarSwitchTabs = prefs[Keys.SWIPE_URL_BAR_TABS] ?: true,
                 hideToolbarsOnScroll = prefs[Keys.HIDE_TOOLBARS_ON_SCROLL] ?: true,
                 confirmClosePinnedOnSecondTap = prefs[Keys.CONFIRM_CLOSE_PINNED_SECOND_TAP] ?: true,
+                confirmExitOnBack = prefs[Keys.CONFIRM_EXIT_ON_BACK] ?: true,
                 tabAutoClearDuration = parseEnum(
                     prefs[Keys.TAB_AUTO_CLEAR_DURATION],
                     TabAutoClearDuration.WEEK_1
@@ -336,6 +338,10 @@ class PreferencesRepository(private val context: Context) {
         editSyncedPref { it[Keys.CONFIRM_CLOSE_PINNED_SECOND_TAP] = enabled }
     }
 
+    suspend fun setConfirmExitOnBack(enabled: Boolean) {
+        editSyncedPref { it[Keys.CONFIRM_EXIT_ON_BACK] = enabled }
+    }
+
     suspend fun setTabAutoClearDuration(duration: TabAutoClearDuration) {
         editSyncedPref { it[Keys.TAB_AUTO_CLEAR_DURATION] = duration.name }
     }
@@ -394,6 +400,7 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.SWIPE_URL_BAR_TABS] = synced.swipeUrlBarSwitchTabs
             it[Keys.HIDE_TOOLBARS_ON_SCROLL] = synced.hideToolbarsOnScroll
             it[Keys.CONFIRM_CLOSE_PINNED_SECOND_TAP] = synced.confirmClosePinnedOnSecondTap
+            it[Keys.CONFIRM_EXIT_ON_BACK] = synced.confirmExitOnBack
             it[Keys.TAB_AUTO_CLEAR_DURATION] = synced.tabAutoClearDuration.name
             it[Keys.BACKGROUND_MEDIA] = synced.backgroundMediaEnabled
             it[Keys.PICTURE_IN_PICTURE] = synced.pictureInPictureEnabled

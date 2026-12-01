@@ -173,15 +173,43 @@ object WorkspaceTabResolver {
             ?.id
     }
 
+    sealed interface BackCloseAction {
+        /** Close the active tab and focus [targetTab] (parent or MRU fallback). */
+        data class CloseAndSelectTab(val targetTab: BrowserTabUi) : BackCloseAction
+
+        /** Close the active externally-opened tab and land on a fresh Start Page. */
+        data object CloseToStartPage : BackCloseAction
+    }
+
     /**
-     * Resolves the tab to return to if pressing Back at the start of the active child tab's
-     * history should close that tab. Returns null when the active tab is not an eligible child
-     * tab or when no other loaded tab remains to return to (so system Back exits the browser).
+     * Returns true when pressing system Back at the start of the active tab's history should
+     * close the tab and immediately return to the external app that just launched Swiftfox.
      */
-    fun resolveBackCloseTargetTab(state: BrowserUiState): BrowserTabUi? {
+    fun isImmediateExternalReturnTab(state: BrowserUiState): Boolean {
+        val active = state.activeTab ?: return false
+        return active.openedFromExternalApp &&
+            state.immediateExternalReturnTabId == active.id &&
+            !active.isPinned &&
+            !active.isBoundWorkspaceTab &&
+            !active.isStartPage
+    }
+
+    /**
+     * Resolves what closing the active tab on Back should do when at the start of its history:
+     * - Child tabs (non-null [BrowserTabUi.parentTabId]) close to their parent or MRU sibling.
+     * - Externally-opened tabs ([BrowserTabUi.openedFromExternalApp]) always close to their parent,
+     *   MRU sibling, or a fresh Start Page so reopening Swiftfox later never traps the user in an
+     *   exit loop.
+     */
+    fun resolveBackCloseAction(state: BrowserUiState): BackCloseAction? {
         val active = state.activeTab ?: return null
         val parentId = active.parentTabId
-        if (parentId.isNullOrBlank() || active.isPinned || active.isBoundWorkspaceTab) {
+        val isExternal = active.openedFromExternalApp
+        if ((parentId.isNullOrBlank() && !isExternal) ||
+            active.isPinned ||
+            active.isBoundWorkspaceTab ||
+            active.isStartPage
+        ) {
             return null
         }
 
@@ -194,26 +222,28 @@ object WorkspaceTabResolver {
         // 1. Prefer the parent tab if it is still open, loaded, and valid to return to
         //    (private children may return to a normal parent across modes; normal children
         //    only return to a normal parent in the same Space or an Essential tab in scope).
-        for (tab in state.tabs) {
-            if (tab.id == parentId && tab.id != active.id && !tab.isUnloaded) {
-                val parentEligible = if (active.isPrivate) {
-                    true
-                } else {
-                    !tab.isPrivate && (
-                        (tab.isEssentialTab && (
-                            tab.spaceId == ESSENTIAL_GLOBAL_SPACE_ID ||
-                                tab.spaceId == activeScopeSpaceId ||
-                                (tab.essentialId != null && state.essentialsForSpace(activeScopeSpaceId).any { it.id == tab.essentialId })
-                            )) ||
-                            (!tab.isEssentialTab && tab.spaceId == activeScopeSpaceId)
-                        )
+        if (!parentId.isNullOrBlank()) {
+            for (tab in state.tabs) {
+                if (tab.id == parentId && tab.id != active.id && !tab.isUnloaded) {
+                    val parentEligible = if (active.isPrivate) {
+                        true
+                    } else {
+                        !tab.isPrivate && (
+                            (tab.isEssentialTab && (
+                                tab.spaceId == ESSENTIAL_GLOBAL_SPACE_ID ||
+                                    tab.spaceId == activeScopeSpaceId ||
+                                    (tab.essentialId != null && state.essentialsForSpace(activeScopeSpaceId).any { it.id == tab.essentialId })
+                                )) ||
+                                (!tab.isEssentialTab && tab.spaceId == activeScopeSpaceId)
+                            )
+                    }
+                    if (parentEligible) return BackCloseAction.CloseAndSelectTab(tab)
                 }
-                if (parentEligible) return tab
             }
         }
 
-        // 2. Parent was closed or unloaded: fall back to the most recently used loaded tab
-        //    in the same browsing scope, if any exists.
+        // 2. Parent was closed, unloaded, or not recorded (e.g. external tab after restart):
+        //    fall back to the most recently used loaded tab in the same browsing scope, if any exists.
         var bestFallback: BrowserTabUi? = null
         for (tab in state.tabs) {
             if (tab.id == active.id || tab.isUnloaded) continue
@@ -226,7 +256,13 @@ object WorkspaceTabResolver {
                 bestFallback = tab
             }
         }
-        return bestFallback
+        if (bestFallback != null) {
+            return BackCloseAction.CloseAndSelectTab(bestFallback)
+        }
+
+        // 3. Externally-opened tabs with no other loaded tab in scope still close cleanly
+        //    to a fresh Start Page rather than exiting Swiftfox.
+        return if (isExternal) BackCloseAction.CloseToStartPage else null
     }
 
     fun collectLoadedEssentialsAndPinsInScope(state: BrowserUiState): List<BrowserTabUi> {

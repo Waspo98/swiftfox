@@ -766,7 +766,7 @@ class WorkspaceTabResolverTest {
     }
 
     @Test
-    fun resolveBackCloseTargetTab_returnsParentTabWhenLoaded() {
+    fun resolveBackCloseAction_returnsParentTabWhenLoaded() {
         val parent = BrowserTabUi(
             id = "tab_a",
             spaceId = "space_personal",
@@ -788,12 +788,15 @@ class WorkspaceTabResolverTest {
             activeTabId = child.id
         )
 
-        assertEquals(parent, WorkspaceTabResolver.resolveBackCloseTargetTab(state))
+        assertEquals(
+            WorkspaceTabResolver.BackCloseAction.CloseAndSelectTab(parent),
+            WorkspaceTabResolver.resolveBackCloseAction(state)
+        )
         assertTrue(state.canActiveTabGoBack)
     }
 
     @Test
-    fun resolveBackCloseTargetTab_returnsLoadedEssentialParentTab() {
+    fun resolveBackCloseAction_returnsLoadedEssentialParentTab() {
         val essentialParent = BrowserTabUi(
             id = "tab_ess_a",
             spaceId = WorkspaceTabResolver.ESSENTIAL_GLOBAL_SPACE_ID,
@@ -816,12 +819,15 @@ class WorkspaceTabResolverTest {
             activeTabId = child.id
         )
 
-        assertEquals(essentialParent, WorkspaceTabResolver.resolveBackCloseTargetTab(state))
+        assertEquals(
+            WorkspaceTabResolver.BackCloseAction.CloseAndSelectTab(essentialParent),
+            WorkspaceTabResolver.resolveBackCloseAction(state)
+        )
         assertTrue(state.canActiveTabGoBack)
     }
 
     @Test
-    fun resolveBackCloseTargetTab_handlesPrivateChildOpenedFromNormalParent() {
+    fun resolveBackCloseAction_handlesPrivateChildOpenedFromNormalParent() {
         val normalParent = BrowserTabUi(
             id = "tab_a",
             spaceId = "space_personal",
@@ -855,7 +861,10 @@ class WorkspaceTabResolverTest {
             tabs = listOf(normalParent, otherPrivate, privateChild),
             activeTabId = privateChild.id
         )
-        assertEquals(normalParent, WorkspaceTabResolver.resolveBackCloseTargetTab(withParentState))
+        assertEquals(
+            WorkspaceTabResolver.BackCloseAction.CloseAndSelectTab(normalParent),
+            WorkspaceTabResolver.resolveBackCloseAction(withParentState)
+        )
         assertTrue(withParentState.canActiveTabGoBack)
 
         // When Tab A was closed/unloaded and another private tab exists, return to the MRU private tab.
@@ -867,7 +876,10 @@ class WorkspaceTabResolverTest {
             tabs = listOf(unloadedParent, otherPrivate, privateChild),
             activeTabId = privateChild.id
         )
-        assertEquals(otherPrivate, WorkspaceTabResolver.resolveBackCloseTargetTab(fallbackPrivateState))
+        assertEquals(
+            WorkspaceTabResolver.BackCloseAction.CloseAndSelectTab(otherPrivate),
+            WorkspaceTabResolver.resolveBackCloseAction(fallbackPrivateState)
+        )
         assertTrue(fallbackPrivateState.canActiveTabGoBack)
 
         // When Tab A is gone and no other private tab exists, return null so Back exits browser.
@@ -878,12 +890,12 @@ class WorkspaceTabResolverTest {
             tabs = listOf(privateChild),
             activeTabId = privateChild.id
         )
-        assertNull(WorkspaceTabResolver.resolveBackCloseTargetTab(lastPrivateState))
+        assertNull(WorkspaceTabResolver.resolveBackCloseAction(lastPrivateState))
         assertFalse(lastPrivateState.canActiveTabGoBack)
     }
 
     @Test
-    fun resolveBackCloseTargetTab_fallsBackToMruLoadedTabInSameSpaceWhenParentClosed() {
+    fun resolveBackCloseAction_fallsBackToMruLoadedTabInSameSpaceWhenParentClosed() {
         val unloadedOther = BrowserTabUi(
             id = "tab_unloaded",
             spaceId = "space_personal",
@@ -930,12 +942,15 @@ class WorkspaceTabResolverTest {
             activeTabId = child.id
         )
 
-        assertEquals(mruSameSpace, WorkspaceTabResolver.resolveBackCloseTargetTab(state))
+        assertEquals(
+            WorkspaceTabResolver.BackCloseAction.CloseAndSelectTab(mruSameSpace),
+            WorkspaceTabResolver.resolveBackCloseAction(state)
+        )
         assertTrue(state.canActiveTabGoBack)
     }
 
     @Test
-    fun resolveBackCloseTargetTab_returnsNullWhenChildIsLastLoadedTabInSpace() {
+    fun resolveBackCloseAction_returnsNullWhenChildIsLastLoadedTabInSpace() {
         val otherSpaceTab = BrowserTabUi(
             id = "tab_work",
             spaceId = "space_work",
@@ -957,12 +972,12 @@ class WorkspaceTabResolverTest {
             activeTabId = child.id
         )
 
-        assertNull(WorkspaceTabResolver.resolveBackCloseTargetTab(state))
+        assertNull(WorkspaceTabResolver.resolveBackCloseAction(state))
         assertFalse(state.canActiveTabGoBack)
     }
 
     @Test
-    fun resolveBackCloseTargetTab_ignoresStandaloneAndPinnedOrBoundTabs() {
+    fun resolveBackCloseAction_ignoresStandaloneAndPinnedOrBoundTabs() {
         val other = BrowserTabUi(
             id = "tab_a",
             spaceId = "space_personal",
@@ -994,21 +1009,21 @@ class WorkspaceTabResolverTest {
             tabs = listOf(other, standalone),
             activeTabId = standalone.id
         )
-        assertNull(WorkspaceTabResolver.resolveBackCloseTargetTab(standaloneState))
+        assertNull(WorkspaceTabResolver.resolveBackCloseAction(standaloneState))
         assertFalse(standaloneState.canActiveTabGoBack)
 
         val pinnedState = standaloneState.copy(
             tabs = listOf(other, pinnedChild),
             activeTabId = pinnedChild.id
         )
-        assertNull(WorkspaceTabResolver.resolveBackCloseTargetTab(pinnedState))
+        assertNull(WorkspaceTabResolver.resolveBackCloseAction(pinnedState))
         assertFalse(pinnedState.canActiveTabGoBack)
 
         val boundState = standaloneState.copy(
             tabs = listOf(other, boundChild),
             activeTabId = boundChild.id
         )
-        assertNull(WorkspaceTabResolver.resolveBackCloseTargetTab(boundState))
+        assertNull(WorkspaceTabResolver.resolveBackCloseAction(boundState))
         assertFalse(boundState.canActiveTabGoBack)
     }
 
@@ -1052,7 +1067,7 @@ class WorkspaceTabResolverTest {
     }
 
     @Test
-    fun resolveBackCloseTargetTab_ignoresNormalParentMovedToAnotherSpace() {
+    fun resolveBackCloseAction_ignoresNormalParentMovedToAnotherSpace() {
         val parentMovedToWork = BrowserTabUi(
             id = "tab_parent_work",
             spaceId = "space_work",
@@ -1083,13 +1098,16 @@ class WorkspaceTabResolverTest {
             tabs = listOf(parentMovedToWork, otherPersonal, childInPersonal),
             activeTabId = childInPersonal.id
         )
-        assertEquals(otherPersonal, WorkspaceTabResolver.resolveBackCloseTargetTab(stateWithPersonalSibling))
+        assertEquals(
+            WorkspaceTabResolver.BackCloseAction.CloseAndSelectTab(otherPersonal),
+            WorkspaceTabResolver.resolveBackCloseAction(stateWithPersonalSibling)
+        )
         assertTrue(stateWithPersonalSibling.canActiveTabGoBack)
 
         val stateWithoutPersonalSibling = stateWithPersonalSibling.copy(
             tabs = listOf(parentMovedToWork, childInPersonal)
         )
-        assertNull(WorkspaceTabResolver.resolveBackCloseTargetTab(stateWithoutPersonalSibling))
+        assertNull(WorkspaceTabResolver.resolveBackCloseAction(stateWithoutPersonalSibling))
         assertFalse(stateWithoutPersonalSibling.canActiveTabGoBack)
     }
 
@@ -1134,6 +1152,194 @@ class WorkspaceTabResolverTest {
                 isPrivateView = false,
                 preferredTabId = globalEssential.id
             )
+        )
+    }
+
+    @Test
+    fun resolveBackCloseAction_closesReopenedExternalTabToMruSibling() {
+        val olderTab = BrowserTabUi(
+            id = "tab_older",
+            spaceId = "space_personal",
+            title = "Older",
+            url = "https://older.example",
+            lastAccessedAt = 100L
+        )
+        val mruTab = BrowserTabUi(
+            id = "tab_mru",
+            spaceId = "space_personal",
+            title = "Previous Tab",
+            url = "https://previous.example",
+            lastAccessedAt = 400L
+        )
+        val externalTab = BrowserTabUi(
+            id = "tab_external",
+            spaceId = "space_personal",
+            title = "Shared Link",
+            url = "https://shared.example",
+            parentTabId = null,
+            openedFromExternalApp = true,
+            canGoBack = false,
+            lastAccessedAt = 900L
+        )
+
+        val state = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(olderTab, mruTab, externalTab),
+            activeTabId = externalTab.id,
+            immediateExternalReturnTabId = null
+        )
+
+        assertEquals(
+            WorkspaceTabResolver.BackCloseAction.CloseAndSelectTab(mruTab),
+            WorkspaceTabResolver.resolveBackCloseAction(state)
+        )
+        assertTrue(state.canActiveTabGoBack)
+        assertFalse(state.canImmediateExternalBackExit)
+    }
+
+    @Test
+    fun resolveBackCloseAction_closesLoneExternalTabToStartPage() {
+        val externalTab = BrowserTabUi(
+            id = "tab_external_only",
+            spaceId = "space_personal",
+            title = "Shared Link",
+            url = "https://shared.example",
+            parentTabId = null,
+            openedFromExternalApp = true,
+            canGoBack = false,
+            lastAccessedAt = 900L
+        )
+
+        val state = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(externalTab),
+            activeTabId = externalTab.id,
+            immediateExternalReturnTabId = null
+        )
+
+        assertEquals(
+            WorkspaceTabResolver.BackCloseAction.CloseToStartPage,
+            WorkspaceTabResolver.resolveBackCloseAction(state)
+        )
+        assertTrue(state.canActiveTabGoBack)
+        assertFalse(state.canImmediateExternalBackExit)
+    }
+
+    @Test
+    fun resolveBackCloseAction_prefersParentForExternalTabWhenAvailable() {
+        val essentialParent = BrowserTabUi(
+            id = "tab_ess_mail",
+            spaceId = WorkspaceTabResolver.ESSENTIAL_GLOBAL_SPACE_ID,
+            title = "Mail",
+            url = "https://mail.example",
+            essentialId = "ess_mail",
+            lastAccessedAt = 200L
+        )
+        val otherRegular = BrowserTabUi(
+            id = "tab_other",
+            spaceId = "space_personal",
+            title = "Other",
+            url = "https://other.example",
+            lastAccessedAt = 500L
+        )
+        val externalTab = BrowserTabUi(
+            id = "tab_external",
+            spaceId = "space_personal",
+            title = "Article",
+            url = "https://article.example",
+            parentTabId = essentialParent.id,
+            openedFromExternalApp = true,
+            canGoBack = false,
+            lastAccessedAt = 900L
+        )
+
+        val state = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(essentialParent, otherRegular, externalTab),
+            activeTabId = externalTab.id
+        )
+
+        assertEquals(
+            WorkspaceTabResolver.BackCloseAction.CloseAndSelectTab(essentialParent),
+            WorkspaceTabResolver.resolveBackCloseAction(state)
+        )
+    }
+
+    @Test
+    fun resolveBackCloseAction_ignoresPinnedBoundAndStartPageEvenIfFlaggedExternal() {
+        val pinned = BrowserTabUi(
+            id = "tab_pin",
+            spaceId = "space_personal",
+            title = "Pinned",
+            url = "https://pinned.example",
+            isPinned = true,
+            openedFromExternalApp = true
+        )
+        val startPage = BrowserTabUi(
+            id = "tab_start",
+            spaceId = "space_personal",
+            title = "New Tab",
+            url = OmniboxEngine.NEW_TAB_URL,
+            openedFromExternalApp = true
+        )
+        val pinnedState = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(pinned),
+            activeTabId = pinned.id,
+            immediateExternalReturnTabId = pinned.id
+        )
+        assertNull(WorkspaceTabResolver.resolveBackCloseAction(pinnedState))
+        assertFalse(WorkspaceTabResolver.isImmediateExternalReturnTab(pinnedState))
+
+        val startState = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(startPage),
+            activeTabId = startPage.id,
+            immediateExternalReturnTabId = startPage.id
+        )
+        assertNull(WorkspaceTabResolver.resolveBackCloseAction(startState))
+        assertFalse(WorkspaceTabResolver.isImmediateExternalReturnTab(startState))
+    }
+
+    @Test
+    fun immediateExternalReturn_onlyActiveDuringMatchingLaunchAtHistoryStart() {
+        val externalTab = BrowserTabUi(
+            id = "tab_ext",
+            spaceId = "space_personal",
+            title = "Link",
+            url = "https://link.example",
+            openedFromExternalApp = true,
+            canGoBack = false
+        )
+        val immediateState = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(externalTab),
+            activeTabId = externalTab.id,
+            immediateExternalReturnTabId = externalTab.id
+        )
+        assertTrue(WorkspaceTabResolver.isImmediateExternalReturnTab(immediateState))
+        assertTrue(immediateState.canImmediateExternalBackExit)
+
+        // When WebView has in-tab back history, in-page Back takes precedence
+        val withHistory = immediateState.copy(
+            tabs = listOf(externalTab.copy(canGoBack = true))
+        )
+        assertTrue(WorkspaceTabResolver.isImmediateExternalReturnTab(withHistory))
+        assertFalse(withHistory.canImmediateExternalBackExit)
+
+        // After leaving/reopening Swiftfox, immediateExternalReturnTabId is cleared
+        val reopenedLater = immediateState.copy(immediateExternalReturnTabId = null)
+        assertFalse(WorkspaceTabResolver.isImmediateExternalReturnTab(reopenedLater))
+        assertFalse(reopenedLater.canImmediateExternalBackExit)
+        assertEquals(
+            WorkspaceTabResolver.BackCloseAction.CloseToStartPage,
+            WorkspaceTabResolver.resolveBackCloseAction(reopenedLater)
         )
     }
 }

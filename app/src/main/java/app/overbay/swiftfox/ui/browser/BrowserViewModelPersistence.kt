@@ -396,7 +396,7 @@ internal fun BrowserViewModel.observePersistence() {
             val orphanSet = orphanedSavedIds.toSet()
             val savedTabs = rawSavedTabs.filterNot { it.id in orphanSet }
             val existingInMemory = _uiState.value.tabs
-            val hasQueuedIncoming = synchronized(incomingIntentLock) { pendingIncomingUrls.isNotEmpty() }
+            val hasQueuedIncoming = synchronized(incomingIntentLock) { pendingIncomingIntents.isNotEmpty() }
             if (savedTabs.isEmpty() && existingInMemory.isEmpty() && !hasQueuedIncoming) {
                 _uiState.update { it.copy(pinnedFolders = initialFolders) }
                 createTab(
@@ -432,6 +432,7 @@ internal fun BrowserViewModel.observePersistence() {
                         customTitle = entity.customTitle,
                         folderId = validFolderId,
                         sortOrder = entity.sortOrder,
+                        openedFromExternalApp = entity.openedFromExternalApp && !entity.isPinned && entity.essentialId == null && entity.zenPinnedId == null,
                         siteModeOverride = tabOverride,
                         resolvedSiteMode = SiteModeResolver.resolve(tabOverride, siteOverride, profile),
                         lastAccessedAt = entity.lastAccessedAt
@@ -476,7 +477,7 @@ internal fun BrowserViewModel.observePersistence() {
                             activeSpaceId = fallbackSpaceId
                         )
                     }
-                    val hasQueuedIncomingFallback = synchronized(incomingIntentLock) { pendingIncomingUrls.isNotEmpty() }
+                    val hasQueuedIncomingFallback = synchronized(incomingIntentLock) { pendingIncomingIntents.isNotEmpty() }
                     if (!hasQueuedIncomingFallback) {
                         createTab(
                             url = OmniboxEngine.NEW_TAB_URL,
@@ -493,16 +494,22 @@ internal fun BrowserViewModel.observePersistence() {
             }
             val queued = synchronized(incomingIntentLock) {
                 initialTabsLoaded = true
-                if (pendingIncomingUrls.isEmpty()) emptyList()
-                else pendingIncomingUrls.toList().also { pendingIncomingUrls.clear() }
+                if (pendingIncomingIntents.isEmpty()) emptyList()
+                else pendingIncomingIntents.toList().also { pendingIncomingIntents.clear() }
             }
-            queued.forEach { target ->
-                createTab(
-                    url = target,
+            queued.forEach { incoming ->
+                val previousActiveId = _uiState.value.activeTab?.takeIf { !it.isPrivate }?.id
+                val created = createTab(
+                    url = incoming.url,
                     isPrivate = false,
                     selectImmediately = true,
-                    dismissAllOverlays = true
+                    parentTabId = if (incoming.isExternalApp) previousActiveId else null,
+                    dismissAllOverlays = true,
+                    openedFromExternalApp = incoming.isExternalApp
                 )
+                if (incoming.isExternalApp) {
+                    _uiState.update { it.copy(immediateExternalReturnTabId = created.id) }
+                }
             }
             syncActiveTabProgressAndBlocked()
             runAutoClearStaleTabsIfNeeded()
@@ -552,7 +559,8 @@ internal fun BrowserViewModel.toTabEntity(tab: BrowserTabUi, sortOrder: Int): Ta
     zenPinnedId = tab.zenPinnedId,
     isUnloaded = tab.isUnloaded,
     pinnedUrl = tab.pinnedUrl,
-    folderId = tab.folderId
+    folderId = tab.folderId,
+    openedFromExternalApp = tab.openedFromExternalApp
 )
 
 internal fun BrowserViewModel.persistTab(tab: BrowserTabUi, scheduleSwiftfoxPush: Boolean = false) {

@@ -121,7 +121,8 @@ class SwiftfoxMigrationAndSmokeTest {
                 SwiftfoxDatabase.MIGRATION_6_7,
                 SwiftfoxDatabase.MIGRATION_7_8,
                 SwiftfoxDatabase.MIGRATION_8_9,
-                SwiftfoxDatabase.MIGRATION_9_10
+                SwiftfoxDatabase.MIGRATION_9_10,
+                SwiftfoxDatabase.MIGRATION_10_11
             )
             .build()
         try {
@@ -314,7 +315,8 @@ class SwiftfoxMigrationAndSmokeTest {
                 SwiftfoxDatabase.MIGRATION_6_7,
                 SwiftfoxDatabase.MIGRATION_7_8,
                 SwiftfoxDatabase.MIGRATION_8_9,
-                SwiftfoxDatabase.MIGRATION_9_10
+                SwiftfoxDatabase.MIGRATION_9_10,
+                SwiftfoxDatabase.MIGRATION_10_11
             )
             .build()
         try {
@@ -488,7 +490,8 @@ class SwiftfoxMigrationAndSmokeTest {
                 SwiftfoxDatabase.MIGRATION_6_7,
                 SwiftfoxDatabase.MIGRATION_7_8,
                 SwiftfoxDatabase.MIGRATION_8_9,
-                SwiftfoxDatabase.MIGRATION_9_10
+                SwiftfoxDatabase.MIGRATION_9_10,
+                SwiftfoxDatabase.MIGRATION_10_11
             )
             .build()
         try {
@@ -630,7 +633,8 @@ class SwiftfoxMigrationAndSmokeTest {
                 SwiftfoxDatabase.MIGRATION_6_7,
                 SwiftfoxDatabase.MIGRATION_7_8,
                 SwiftfoxDatabase.MIGRATION_8_9,
-                SwiftfoxDatabase.MIGRATION_9_10
+                SwiftfoxDatabase.MIGRATION_9_10,
+                SwiftfoxDatabase.MIGRATION_10_11
             )
             .build()
         try {
@@ -774,7 +778,8 @@ class SwiftfoxMigrationAndSmokeTest {
                 SwiftfoxDatabase.MIGRATION_6_7,
                 SwiftfoxDatabase.MIGRATION_7_8,
                 SwiftfoxDatabase.MIGRATION_8_9,
-                SwiftfoxDatabase.MIGRATION_9_10
+                SwiftfoxDatabase.MIGRATION_9_10,
+                SwiftfoxDatabase.MIGRATION_10_11
             )
             .build()
         try {
@@ -903,7 +908,8 @@ class SwiftfoxMigrationAndSmokeTest {
                 SwiftfoxDatabase.MIGRATION_6_7,
                 SwiftfoxDatabase.MIGRATION_7_8,
                 SwiftfoxDatabase.MIGRATION_8_9,
-                SwiftfoxDatabase.MIGRATION_9_10
+                SwiftfoxDatabase.MIGRATION_9_10,
+                SwiftfoxDatabase.MIGRATION_10_11
             )
             .build()
         try {
@@ -1009,7 +1015,8 @@ class SwiftfoxMigrationAndSmokeTest {
                 SwiftfoxDatabase.MIGRATION_6_7,
                 SwiftfoxDatabase.MIGRATION_7_8,
                 SwiftfoxDatabase.MIGRATION_8_9,
-                SwiftfoxDatabase.MIGRATION_9_10
+                SwiftfoxDatabase.MIGRATION_9_10,
+                SwiftfoxDatabase.MIGRATION_10_11
             )
             .build()
         try {
@@ -1086,7 +1093,8 @@ class SwiftfoxMigrationAndSmokeTest {
                 SwiftfoxDatabase.MIGRATION_6_7,
                 SwiftfoxDatabase.MIGRATION_7_8,
                 SwiftfoxDatabase.MIGRATION_8_9,
-                SwiftfoxDatabase.MIGRATION_9_10
+                SwiftfoxDatabase.MIGRATION_9_10,
+                SwiftfoxDatabase.MIGRATION_10_11
             )
             .build()
         try {
@@ -1148,7 +1156,8 @@ class SwiftfoxMigrationAndSmokeTest {
                 SwiftfoxDatabase.MIGRATION_6_7,
                 SwiftfoxDatabase.MIGRATION_7_8,
                 SwiftfoxDatabase.MIGRATION_8_9,
-                SwiftfoxDatabase.MIGRATION_9_10
+                SwiftfoxDatabase.MIGRATION_9_10,
+                SwiftfoxDatabase.MIGRATION_10_11
             )
             .build()
         try {
@@ -1174,6 +1183,90 @@ class SwiftfoxMigrationAndSmokeTest {
 
             migrated.tabDao().clearFolderId(folder.id)
             assertNull(migrated.tabDao().getNormalTabs().single { it.id == "pin_v9" }.folderId)
+        } finally {
+            migrated.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun roomDatabaseMigratesCleanlyFromV10ToV11WithExternalTabFlag() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "swiftfox_migration_v10_v11_test.db"
+        context.deleteDatabase(dbName)
+
+        val v10Helper = object : SQLiteOpenHelper(context, dbName, null, 10) {
+            override fun onCreate(db: SQLiteDatabase) {
+                seedV7SchemaAndIndices(db)
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `web_apps` (" +
+                        "`id` TEXT NOT NULL, `name` TEXT NOT NULL, `shortName` TEXT NOT NULL, " +
+                        "`startUrl` TEXT NOT NULL, `scopeUrl` TEXT NOT NULL, `manifestUrl` TEXT, " +
+                        "`host` TEXT NOT NULL, `displayMode` TEXT NOT NULL, " +
+                        "`openAsStandalone` INTEGER NOT NULL, `showSlimHeader` INTEGER NOT NULL, " +
+                        "`drawBehindStatusBar` INTEGER NOT NULL, `themeColorHex` TEXT, `backgroundColorHex` TEXT, " +
+                        "`iconUrl` TEXT, `iconPath` TEXT, `iconMaskable` INTEGER NOT NULL, `customIcon` TEXT, " +
+                        "`shortcutsJson` TEXT NOT NULL, `isPwaCapable` INTEGER NOT NULL, " +
+                        "`pinnedShortcutId` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                        "`lastLaunchedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_web_apps_startUrl` ON `web_apps` (`startUrl`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_web_apps_host` ON `web_apps` (`host`)")
+                db.execSQL("ALTER TABLE `tabs` ADD COLUMN `folderId` TEXT")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tabs_folderId` ON `tabs` (`folderId`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `pinned_folders` (" +
+                        "`id` TEXT NOT NULL, `spaceId` TEXT NOT NULL, `name` TEXT NOT NULL, " +
+                        "`customIcon` TEXT, `isExpanded` INTEGER NOT NULL, `sortOrder` INTEGER NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pinned_folders_spaceId` ON `pinned_folders` (`spaceId`)")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_pinned_folders_spaceId_sortOrder` ON `pinned_folders` (`spaceId`, `sortOrder`)"
+                )
+                db.execSQL(
+                    "INSERT INTO `tabs` (`id`, `spaceId`, `title`, `url`, `isPrivate`, `isPinned`, " +
+                        "`siteModeOverride`, `lastAccessedAt`, `sortOrder`, `customIcon`, `customTitle`, " +
+                        "`essentialId`, `zenPinnedId`, `isUnloaded`, `pinnedUrl`, `folderId`) " +
+                        "VALUES ('tab_v10', 'space_personal', 'Example', 'https://example.com', 0, 0, " +
+                        "NULL, 1000, 0, NULL, NULL, NULL, NULL, 0, NULL, NULL)"
+                )
+            }
+
+            override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        }
+        v10Helper.writableDatabase.close()
+        v10Helper.close()
+
+        val migrated = Room.databaseBuilder(context, SwiftfoxDatabase::class.java, dbName)
+            .addMigrations(
+                SwiftfoxDatabase.MIGRATION_1_2,
+                SwiftfoxDatabase.MIGRATION_2_3,
+                SwiftfoxDatabase.MIGRATION_3_4,
+                SwiftfoxDatabase.MIGRATION_4_5,
+                SwiftfoxDatabase.MIGRATION_5_6,
+                SwiftfoxDatabase.MIGRATION_6_7,
+                SwiftfoxDatabase.MIGRATION_7_8,
+                SwiftfoxDatabase.MIGRATION_8_9,
+                SwiftfoxDatabase.MIGRATION_9_10,
+                SwiftfoxDatabase.MIGRATION_10_11
+            )
+            .build()
+        try {
+            val existingTab = migrated.tabDao().getNormalTabs().single { it.id == "tab_v10" }
+            assertEquals(false, existingTab.openedFromExternalApp)
+
+            migrated.tabDao().upsert(
+                TabEntity(
+                    id = "tab_ext_v11",
+                    spaceId = "space_personal",
+                    title = "Shared Link",
+                    url = "https://shared.example",
+                    openedFromExternalApp = true
+                )
+            )
+            val extTab = migrated.tabDao().getNormalTabs().single { it.id == "tab_ext_v11" }
+            assertTrue(extTab.openedFromExternalApp)
         } finally {
             migrated.close()
             context.deleteDatabase(dbName)

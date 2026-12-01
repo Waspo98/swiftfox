@@ -255,7 +255,8 @@ internal fun BrowserViewModel.setTabPinnedImpl(tabId: String, pinned: Boolean) {
         customTitle = if (pinned) baselineTitle else if (target.title.isNotBlank()) null else target.customTitle,
         folderId = null,
         sortOrder = nextSortOrder,
-        parentTabId = if (pinned) null else target.parentTabId
+        parentTabId = if (pinned) null else target.parentTabId,
+        openedFromExternalApp = if (pinned) false else target.openedFromExternalApp
     )
     _uiState.update { state ->
         val otherTabs = state.tabs.filterNot { it.id == tabId }
@@ -278,7 +279,15 @@ internal fun BrowserViewModel.setTabPinnedImpl(tabId: String, pinned: Boolean) {
             reordered,
             target.spaceId
         )
-        state.copy(pinnedFolders = normalized.folders, tabs = normalized.tabs)
+        state.copy(
+            pinnedFolders = normalized.folders,
+            tabs = normalized.tabs,
+            immediateExternalReturnTabId = if (pinned && state.immediateExternalReturnTabId == tabId) {
+                null
+            } else {
+                state.immediateExternalReturnTabId
+            }
+        )
     }
     persistSpacePinnedState(target.spaceId, includeRegularTabs = true, scheduleSwiftfoxPush = true)
     showSnackbar(if (pinned) "Pinned ${updatedTab.displayTitle}" else "Unpinned ${updatedTab.displayTitle}")

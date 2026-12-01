@@ -843,19 +843,78 @@ internal fun BrowserViewModel.openActiveTabInExternalAppImpl(intent: Intent, app
     }
 }
 
+internal sealed interface ExternalAppPromptResolution {
+    data object None : ExternalAppPromptResolution
+    data class CloseExternalTab(val tabId: String) : ExternalAppPromptResolution
+    data class LoadFallback(val targetTabId: String, val fallbackUrl: String) : ExternalAppPromptResolution
+    data class ShowLaunchFailed(val appLabel: String) : ExternalAppPromptResolution
+}
+
+internal fun resolveExternalAppPromptAction(
+    openNative: Boolean,
+    launched: Boolean,
+    closeTabOnLaunch: Boolean,
+    targetTabId: String,
+    targetTabOpenedFromExternalApp: Boolean,
+    fallbackUrl: String?,
+    appLabel: String
+): ExternalAppPromptResolution {
+    val cleanFallback = fallbackUrl?.takeIf { it.isNotBlank() }
+    return if (openNative) {
+        when {
+            launched && closeTabOnLaunch && targetTabId.isNotBlank() && targetTabOpenedFromExternalApp ->
+                ExternalAppPromptResolution.CloseExternalTab(targetTabId)
+            launched -> ExternalAppPromptResolution.None
+            cleanFallback != null -> ExternalAppPromptResolution.LoadFallback(targetTabId, cleanFallback)
+            else -> ExternalAppPromptResolution.ShowLaunchFailed(appLabel)
+        }
+    } else if (cleanFallback != null) {
+        ExternalAppPromptResolution.LoadFallback(targetTabId, cleanFallback)
+    } else {
+        ExternalAppPromptResolution.None
+    }
+}
+
 internal fun BrowserViewModel.resolveExternalAppPromptImpl(openNative: Boolean) {
     val prompt = _uiState.value.externalAppPrompt ?: return
     _uiState.update { it.copy(externalAppPrompt = null) }
-    val activeId = _uiState.value.activeTabId
-    if (openNative) {
-        val launched = onLaunchExternalIntentBridge?.invoke(prompt.launchIntent) ?: false
-        if (!launched && !prompt.fallbackUrl.isNullOrBlank()) {
-            activeId?.let { pool.getExisting(it)?.webViewClient?.allowNextLoadInApp(prompt.fallbackUrl) }
-            navigateActiveTab(prompt.fallbackUrl)
+    val targetTabId = prompt.tabId.ifBlank { _uiState.value.activeTabId.orEmpty() }
+    val launched = if (openNative) {
+        onLaunchExternalIntentBridge?.invoke(prompt.launchIntent) ?: false
+    } else {
+        false
+    }
+    val targetTabOpenedFromExternalApp = targetTabId.isNotBlank() &&
+        _uiState.value.tabs.firstOrNull { it.id == targetTabId }?.openedFromExternalApp == true
+
+    when (
+        val action = resolveExternalAppPromptAction(
+            openNative = openNative,
+            launched = launched,
+            closeTabOnLaunch = prompt.closeTabOnLaunch,
+            targetTabId = targetTabId,
+            targetTabOpenedFromExternalApp = targetTabOpenedFromExternalApp,
+            fallbackUrl = prompt.fallbackUrl,
+            appLabel = prompt.appLabel
+        )
+    ) {
+        ExternalAppPromptResolution.None -> Unit
+        is ExternalAppPromptResolution.CloseExternalTab -> {
+            closeTabInternal(
+                tabId = action.tabId,
+                allowDeletingPinned = false,
+                showClosedSnackbar = false
+            )
         }
-    } else if (!prompt.fallbackUrl.isNullOrBlank()) {
-        activeId?.let { pool.getExisting(it)?.webViewClient?.allowNextLoadInApp(prompt.fallbackUrl) }
-        navigateActiveTab(prompt.fallbackUrl)
+        is ExternalAppPromptResolution.LoadFallback -> {
+            action.targetTabId.takeIf { it.isNotBlank() }?.let {
+                pool.getExisting(it)?.webViewClient?.allowNextLoadInApp(action.fallbackUrl)
+            }
+            navigateActiveTab(action.fallbackUrl)
+        }
+        is ExternalAppPromptResolution.ShowLaunchFailed -> {
+            showSnackbar("Could not open in ${action.appLabel}")
+        }
     }
 }
 

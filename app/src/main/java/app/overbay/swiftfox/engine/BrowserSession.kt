@@ -140,6 +140,8 @@ class BrowserSession(
             currentCallbacks.isHttpsBypassedForHost(tabId, host)
         override fun getExternalAppPolicy(tabId: String, host: String): ExternalAppLinkPolicy =
             currentCallbacks.getExternalAppPolicy(tabId, host)
+        override fun isOpenedFromExternalApp(tabId: String): Boolean =
+            currentCallbacks.isOpenedFromExternalApp(tabId)
         override fun shouldBlockNetworkRequest(
             tabId: String,
             requestUrl: String,
@@ -1453,6 +1455,7 @@ internal object NoOpSessionHostCallbacks : SessionHostCallbacks {
     override fun isHttpsBypassedForHost(tabId: String, host: String): Boolean = false
     override fun getExternalAppPolicy(tabId: String, host: String): ExternalAppLinkPolicy =
         ExternalAppLinkPolicy.ALWAYS_IN_SWIFTFOX
+    override fun isOpenedFromExternalApp(tabId: String): Boolean = false
     override fun shouldBlockNetworkRequest(
         tabId: String,
         requestUrl: String,

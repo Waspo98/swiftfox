@@ -1,12 +1,15 @@
 package app.overbay.swiftfox
 
 import androidx.webkit.UserAgentMetadata
+import app.overbay.swiftfox.data.prefs.ExternalAppLinkPolicy
 import app.overbay.swiftfox.data.prefs.SiteMode
 import app.overbay.swiftfox.engine.BridgeTokenSet
 import app.overbay.swiftfox.engine.BrowserSession
 import app.overbay.swiftfox.engine.ExternalAppResolver
 import app.overbay.swiftfox.engine.NetworkErrorDiagnostics
 import app.overbay.swiftfox.engine.SwiftfoxWebViewClient
+import app.overbay.swiftfox.ui.browser.ExternalAppPromptResolution
+import app.overbay.swiftfox.ui.browser.resolveExternalAppPromptAction
 import app.overbay.swiftfox.ui.components.DragAxis
 import app.overbay.swiftfox.ui.components.DragReorderController
 import kotlinx.coroutines.test.runTest
@@ -19,6 +22,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 class BrowserSessionAndDiagnosticsTest {
@@ -326,6 +330,347 @@ class BrowserSessionAndDiagnosticsTest {
         assertFalse(SwiftfoxWebViewClient.shouldPromptNonHttpUnderAlwaysInSwiftfox("reddit", null))
         assertFalse(SwiftfoxWebViewClient.shouldPromptNonHttpUnderAlwaysInSwiftfox("market", null))
         assertFalse(SwiftfoxWebViewClient.shouldPromptNonHttpUnderAlwaysInSwiftfox(null, null))
+    }
+
+    @Test
+    fun normalBrowsingTabBlocksCustomSchemesAndNonGestureRedirectsUnderAlwaysInSwiftfox() {
+        val blockedUrls = listOf(
+            "reddit://r/android",
+            "market://details?id=com.example.app",
+            "intent://auth/callback#Intent;scheme=overbayhome;end",
+            "overbayhome://auth/callback?code=abc&state=xyz",
+            "orbitmoney://auth/callback?code=123&state=456",
+            "app.immich:///oauth-callback?code=789&state=012"
+        )
+        for (url in blockedUrls) {
+            val scheme = java.net.URI.create(url).scheme
+            assertFalse(
+                "Normal tab should block tapped $url under ALWAYS_IN_SWIFTFOX",
+                SwiftfoxWebViewClient.shouldPromptNonHttpUnderAlwaysInSwiftfox(
+                    scheme = scheme,
+                    fallbackUrl = null,
+                    openedFromExternalApp = false,
+                    url = url
+                )
+            )
+            assertFalse(
+                "Normal tab should block non-gesture redirect to $url",
+                SwiftfoxWebViewClient.shouldAllowNonHttpNavigationWithoutGesture(
+                    scheme = scheme,
+                    url = url,
+                    isForMainFrame = true,
+                    openedFromExternalApp = false
+                )
+            )
+            assertFalse(
+                "Normal tab should not auto-close on launch for $url",
+                SwiftfoxWebViewClient.shouldCloseTabOnExternalAppLaunch(
+                    openedFromExternalApp = false,
+                    scheme = scheme,
+                    fallbackUrl = null,
+                    url = url
+                )
+            )
+        }
+    }
+
+    @Test
+    fun externallyOpenedTabAllowsOAuthCallbackSchemesWhileBlockingDangerousAndNonAuthSchemes() {
+        val oauthCallbacks = listOf(
+            "overbayhome://auth/callback?code=abc123&state=xyz789",
+            "OVERBAYHOME://auth/callback?error=access_denied&state=xyz789",
+            "orbitmoney://auth/callback?code=456&state=def",
+            "app.immich:///oauth-callback?code=789&state=ghi",
+            "APP.IMMICH:///oauth-callback?code=789&state=ghi",
+            "myapp://done#access_token=tok123&token_type=Bearer",
+            "customapp://complete?code=xyz987"
+        )
+        for (url in oauthCallbacks) {
+            val scheme = java.net.URI.create(url).scheme
+            assertTrue(
+                "External-app tab should allow main-frame OAuth redirect without gesture for $url",
+                SwiftfoxWebViewClient.shouldAllowNonHttpNavigationWithoutGesture(
+                    scheme = scheme,
+                    url = url,
+                    isForMainFrame = true,
+                    openedFromExternalApp = true
+                )
+            )
+            assertFalse(
+                "Subframe OAuth redirect should stay blocked even on external-app tab for $url",
+                SwiftfoxWebViewClient.shouldAllowNonHttpNavigationWithoutGesture(
+                    scheme = scheme,
+                    url = url,
+                    isForMainFrame = false,
+                    openedFromExternalApp = true
+                )
+            )
+            assertTrue(
+                "External-app tab should prompt under ALWAYS_IN_SWIFTFOX for $url without fallback",
+                SwiftfoxWebViewClient.shouldPromptNonHttpUnderAlwaysInSwiftfox(
+                    scheme = scheme,
+                    fallbackUrl = null,
+                    openedFromExternalApp = true,
+                    url = url
+                )
+            )
+            assertFalse(
+                "External-app tab should prefer http(s) fallback over prompting for $url",
+                SwiftfoxWebViewClient.shouldPromptNonHttpUnderAlwaysInSwiftfox(
+                    scheme = scheme,
+                    fallbackUrl = "https://auth.overbay.app/done",
+                    openedFromExternalApp = true,
+                    url = url
+                )
+            )
+            assertTrue(
+                "External-app OAuth callback should mark tab for close-on-launch for $url",
+                SwiftfoxWebViewClient.shouldCloseTabOnExternalAppLaunch(
+                    openedFromExternalApp = true,
+                    scheme = scheme,
+                    fallbackUrl = null,
+                    url = url
+                )
+            )
+            assertTrue(SwiftfoxWebViewClient.isEligibleExternalAppCallbackScheme(scheme))
+        }
+
+        // Non-auth app deep links (e.g., Reddit/Spotify/Discord opened from a Gmail/Messages article)
+        // stay blocked from gesture-less redirects, ALWAYS_IN_SWIFTFOX prompts, and silent tab closure.
+        val nonAuthDeepLinks = listOf(
+            "reddit://r/android",
+            "spotify://track/4cOdK2wGLETKBW3PvgPWqT",
+            "discord://channels/12345/67890",
+            "youtube://watch?v=dQw4w9WgXcQ",
+            "tiktok://video/123456"
+        )
+        for (url in nonAuthDeepLinks) {
+            val scheme = java.net.URI.create(url).scheme
+            assertFalse(
+                "External-app tab must block non-gesture redirect for non-auth deep link $url",
+                SwiftfoxWebViewClient.shouldAllowNonHttpNavigationWithoutGesture(
+                    scheme = scheme,
+                    url = url,
+                    isForMainFrame = true,
+                    openedFromExternalApp = true
+                )
+            )
+            assertFalse(
+                "External-app tab must block ALWAYS_IN_SWIFTFOX prompt for non-auth deep link $url",
+                SwiftfoxWebViewClient.shouldPromptNonHttpUnderAlwaysInSwiftfox(
+                    scheme = scheme,
+                    fallbackUrl = null,
+                    openedFromExternalApp = true,
+                    url = url
+                )
+            )
+            assertFalse(
+                "External-app tab must not silently close tab for non-auth deep link $url",
+                SwiftfoxWebViewClient.shouldCloseTabOnExternalAppLaunch(
+                    openedFromExternalApp = true,
+                    scheme = scheme,
+                    fallbackUrl = null,
+                    url = url
+                )
+            )
+        }
+
+        // Dangerous, local, store, and intent schemes remain blocked on tap and redirect
+        val blockedSchemes = listOf(
+            "file",
+            "content",
+            "javascript",
+            "market",
+            "intent",
+            "android-app",
+            "about",
+            "data",
+            "blob",
+            "http",
+            "https",
+            "",
+            "123bad",
+            null
+        )
+        for (scheme in blockedSchemes) {
+            val authShapedUrl = if (scheme.isNullOrBlank()) "auth/callback?code=1" else "$scheme://auth/callback?code=1"
+            assertFalse(
+                "External-app tab must block non-gesture redirect for scheme=$scheme",
+                SwiftfoxWebViewClient.shouldAllowNonHttpNavigationWithoutGesture(
+                    scheme = scheme,
+                    url = authShapedUrl,
+                    isForMainFrame = true,
+                    openedFromExternalApp = true
+                )
+            )
+            assertFalse(
+                "External-app tab must block ALWAYS_IN_SWIFTFOX prompt for scheme=$scheme",
+                SwiftfoxWebViewClient.shouldPromptNonHttpUnderAlwaysInSwiftfox(
+                    scheme = scheme,
+                    fallbackUrl = null,
+                    openedFromExternalApp = true,
+                    url = authShapedUrl
+                )
+            )
+        }
+
+        // System utility schemes still require a user gesture (no auto-dial/auto-email redirects)
+        for (utility in listOf("tel", "mailto", "sms", "smsto", "geo")) {
+            val utilityUrl = "$utility:auth/callback?code=1"
+            assertFalse(
+                SwiftfoxWebViewClient.shouldAllowNonHttpNavigationWithoutGesture(
+                    scheme = utility,
+                    url = utilityUrl,
+                    isForMainFrame = true,
+                    openedFromExternalApp = true
+                )
+            )
+            assertTrue(
+                SwiftfoxWebViewClient.shouldPromptNonHttpUnderAlwaysInSwiftfox(
+                    scheme = utility,
+                    fallbackUrl = null,
+                    openedFromExternalApp = true,
+                    url = utilityUrl
+                )
+            )
+            assertFalse(SwiftfoxWebViewClient.isEligibleExternalAppCallbackScheme(utility))
+        }
+    }
+
+    @Test
+    fun nonGestureRedirectsNeverAutoLaunchUnderNativeAppAndUseRootLocale() {
+        assertEquals(
+            ExternalAppLinkPolicy.ASK,
+            SwiftfoxWebViewClient.resolveNonHttpEffectivePolicy(
+                policy = ExternalAppLinkPolicy.NATIVE_APP,
+                hasGesture = false
+            )
+        )
+        assertEquals(
+            ExternalAppLinkPolicy.NATIVE_APP,
+            SwiftfoxWebViewClient.resolveNonHttpEffectivePolicy(
+                policy = ExternalAppLinkPolicy.NATIVE_APP,
+                hasGesture = true
+            )
+        )
+        assertEquals(
+            ExternalAppLinkPolicy.ASK,
+            SwiftfoxWebViewClient.resolveNonHttpEffectivePolicy(
+                policy = ExternalAppLinkPolicy.ASK,
+                hasGesture = false
+            )
+        )
+        assertEquals(
+            ExternalAppLinkPolicy.ALWAYS_IN_SWIFTFOX,
+            SwiftfoxWebViewClient.resolveNonHttpEffectivePolicy(
+                policy = ExternalAppLinkPolicy.ALWAYS_IN_SWIFTFOX,
+                hasGesture = false
+            )
+        )
+
+        val previousLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale("tr", "TR"))
+            val url = "APP.IMMICH:///oauth-callback?code=789&state=ghi"
+            assertTrue(
+                SwiftfoxWebViewClient.shouldAllowNonHttpNavigationWithoutGesture(
+                    scheme = "APP.IMMICH",
+                    url = url,
+                    isForMainFrame = true,
+                    openedFromExternalApp = true
+                )
+            )
+        } finally {
+            Locale.setDefault(previousLocale)
+        }
+    }
+
+    @Test
+    fun resolveExternalAppPromptActionCoversCloseFallbackAndErrorBranches() {
+        assertEquals(
+            ExternalAppPromptResolution.CloseExternalTab("tab-1"),
+            resolveExternalAppPromptAction(
+                openNative = true,
+                launched = true,
+                closeTabOnLaunch = true,
+                targetTabId = "tab-1",
+                targetTabOpenedFromExternalApp = true,
+                fallbackUrl = null,
+                appLabel = "Overbay Home"
+            )
+        )
+        assertEquals(
+            ExternalAppPromptResolution.None,
+            resolveExternalAppPromptAction(
+                openNative = true,
+                launched = true,
+                closeTabOnLaunch = false,
+                targetTabId = "tab-1",
+                targetTabOpenedFromExternalApp = true,
+                fallbackUrl = null,
+                appLabel = "Spotify"
+            )
+        )
+        assertEquals(
+            ExternalAppPromptResolution.None,
+            resolveExternalAppPromptAction(
+                openNative = true,
+                launched = true,
+                closeTabOnLaunch = true,
+                targetTabId = "tab-1",
+                targetTabOpenedFromExternalApp = false,
+                fallbackUrl = null,
+                appLabel = "Overbay Home"
+            )
+        )
+        assertEquals(
+            ExternalAppPromptResolution.LoadFallback("tab-1", "https://auth.overbay.app/done"),
+            resolveExternalAppPromptAction(
+                openNative = true,
+                launched = false,
+                closeTabOnLaunch = false,
+                targetTabId = "tab-1",
+                targetTabOpenedFromExternalApp = true,
+                fallbackUrl = "https://auth.overbay.app/done",
+                appLabel = "Overbay Home"
+            )
+        )
+        assertEquals(
+            ExternalAppPromptResolution.ShowLaunchFailed("Overbay Home"),
+            resolveExternalAppPromptAction(
+                openNative = true,
+                launched = false,
+                closeTabOnLaunch = true,
+                targetTabId = "tab-1",
+                targetTabOpenedFromExternalApp = true,
+                fallbackUrl = null,
+                appLabel = "Overbay Home"
+            )
+        )
+        assertEquals(
+            ExternalAppPromptResolution.LoadFallback("tab-1", "https://example.com/fallback"),
+            resolveExternalAppPromptAction(
+                openNative = false,
+                launched = false,
+                closeTabOnLaunch = false,
+                targetTabId = "tab-1",
+                targetTabOpenedFromExternalApp = false,
+                fallbackUrl = "https://example.com/fallback",
+                appLabel = "Reddit"
+            )
+        )
+        assertEquals(
+            ExternalAppPromptResolution.None,
+            resolveExternalAppPromptAction(
+                openNative = false,
+                launched = false,
+                closeTabOnLaunch = true,
+                targetTabId = "tab-1",
+                targetTabOpenedFromExternalApp = true,
+                fallbackUrl = null,
+                appLabel = "Overbay Home"
+            )
+        )
     }
 
     @Test

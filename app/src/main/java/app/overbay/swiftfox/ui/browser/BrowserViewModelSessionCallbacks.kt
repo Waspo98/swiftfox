@@ -60,6 +60,10 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
             ?: state.settings.externalAppLinkPolicy
     }
 
+    override fun isOpenedFromExternalApp(tabId: String): Boolean {
+        return _uiState.value.tabs.firstOrNull { it.id == tabId }?.openedFromExternalApp == true
+    }
+
     override fun shouldBlockNetworkRequest(
         tabId: String,
         requestUrl: String,

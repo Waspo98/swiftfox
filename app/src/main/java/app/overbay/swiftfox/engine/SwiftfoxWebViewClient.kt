@@ -26,7 +26,8 @@ data class ExternalAppPrompt(
     val url: String,
     val appLabel: String,
     val fallbackUrl: String?,
-    val launchIntent: Intent
+    val launchIntent: Intent,
+    val closeTabOnLaunch: Boolean = false
 )
 
 data class HttpsUpgradeErrorPrompt(
@@ -40,6 +41,7 @@ interface WebNavigationCallbacks {
     fun getHttpsOnlyEnabled(): Boolean
     fun isHttpsBypassedForHost(tabId: String, host: String): Boolean
     fun getExternalAppPolicy(tabId: String, host: String): ExternalAppLinkPolicy
+    fun isOpenedFromExternalApp(tabId: String): Boolean = false
     fun shouldBlockNetworkRequest(
         tabId: String,
         requestUrl: String,
@@ -123,10 +125,10 @@ class SwiftfoxWebViewClient(
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val uri = request.url ?: return false
         val url = uri.toString()
-        val scheme = uri.scheme?.lowercase().orEmpty()
+        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
 
         if (scheme == "http" || scheme == "https") {
-            val rawHost = uri.host?.lowercase().orEmpty()
+            val rawHost = uri.host?.lowercase(Locale.ROOT).orEmpty()
             val canonicalHost = OmniboxEngine.normalizeHost(rawHost)
             if (scheme == "http" &&
                 request.isForMainFrame &&
@@ -185,12 +187,25 @@ class SwiftfoxWebViewClient(
             return false
         }
 
-        if (!request.isForMainFrame || !request.hasGesture()) {
+        val openedFromExternalApp = callbacks.isOpenedFromExternalApp(tabId)
+        val allowWithoutGesture = shouldAllowNonHttpNavigationWithoutGesture(
+            scheme = scheme,
+            url = url,
+            isForMainFrame = request.isForMainFrame,
+            openedFromExternalApp = openedFromExternalApp
+        )
+        if (!request.isForMainFrame || (!request.hasGesture() && !allowWithoutGesture)) {
             if (request.isForMainFrame) resetPendingMainFrameUrl()
             return true
         }
 
-        return handleNonHttpUri(view, uri, url)
+        return handleNonHttpUri(
+            view = view,
+            uri = uri,
+            url = url,
+            openedFromExternalApp = openedFromExternalApp,
+            hasGesture = request.hasGesture()
+        )
     }
 
     internal fun resolveCachedPageHost(pageUrl: String): String {
@@ -335,10 +350,17 @@ class SwiftfoxWebViewClient(
         view.loadUrl(targetUrl)
     }
 
-    private fun handleNonHttpUri(view: WebView, uri: Uri, url: String): Boolean {
+    private fun handleNonHttpUri(
+        view: WebView,
+        uri: Uri,
+        url: String,
+        openedFromExternalApp: Boolean,
+        hasGesture: Boolean
+    ): Boolean {
         val context = view.context
         val host = OmniboxEngine.extractHost(view.url.orEmpty())
         val policy = callbacks.getExternalAppPolicy(tabId, host)
+        val effectivePolicy = resolveNonHttpEffectivePolicy(policy = policy, hasGesture = hasGesture)
 
         val (parsedIntent, fallbackUrl) = sanitizeExternalIntent(context, uri, url) ?: run {
             resetPendingMainFrameUrl()
@@ -346,16 +368,22 @@ class SwiftfoxWebViewClient(
         }
 
         val schemeLower = uri.scheme?.lowercase(Locale.ROOT)
-        if (policy == ExternalAppLinkPolicy.ALWAYS_IN_SWIFTFOX) {
+        if (effectivePolicy == ExternalAppLinkPolicy.ALWAYS_IN_SWIFTFOX) {
             if (!fallbackUrl.isNullOrBlank()) {
                 loadFallbackUrlRespectingHttpsOnly(view, fallbackUrl)
                 return true
             }
-            if (!shouldPromptNonHttpUnderAlwaysInSwiftfox(schemeLower, fallbackUrl)) {
+            if (!shouldPromptNonHttpUnderAlwaysInSwiftfox(schemeLower, fallbackUrl, openedFromExternalApp, url)) {
                 resetPendingMainFrameUrl()
                 return true
             }
         }
+        val isExternalAppCallback = shouldCloseTabOnExternalAppLaunch(
+            openedFromExternalApp = openedFromExternalApp,
+            scheme = schemeLower,
+            fallbackUrl = fallbackUrl,
+            url = url
+        )
 
         val resolved = runCatching {
             context.packageManager.resolveActivity(parsedIntent, PackageManager.MATCH_DEFAULT_ONLY)
@@ -370,7 +398,7 @@ class SwiftfoxWebViewClient(
                 ?: "External app"
         }
 
-        return when (policy) {
+        return when (effectivePolicy) {
             ExternalAppLinkPolicy.NATIVE_APP -> {
                 if (!callbacks.onLaunchExternalIntent(parsedIntent)) {
                     if (!fallbackUrl.isNullOrBlank()) {
@@ -402,7 +430,8 @@ class SwiftfoxWebViewClient(
                         url = url,
                         appLabel = appLabel,
                         fallbackUrl = fallbackUrl,
-                        launchIntent = parsedIntent
+                        launchIntent = parsedIntent,
+                        closeTabOnLaunch = isExternalAppCallback
                     )
                 )
                 true
@@ -613,14 +642,161 @@ class SwiftfoxWebViewClient(
 
     companion object {
         private val SYSTEM_UTILITY_SCHEMES = setOf("tel", "mailto", "sms", "smsto", "geo")
+        private val BLOCKED_CUSTOM_CALLBACK_SCHEMES = setOf(
+            "http",
+            "https",
+            "about",
+            "data",
+            "blob",
+            "javascript",
+            "file",
+            "content",
+            "intent",
+            "android-app",
+            "market",
+            "view-source",
+            "ws",
+            "wss"
+        )
+
+        private val AUTH_CALLBACK_PATH_TOKENS = setOf(
+            "auth",
+            "oauth",
+            "oauth2",
+            "oidc",
+            "callback",
+            "login",
+            "signin",
+            "sso",
+            "saml",
+            "authorize",
+            "oauth2redirect",
+            "authcallback",
+            "oauthcallback",
+            "logincallback",
+            "ssocallback"
+        )
+        private val AUTH_CALLBACK_PARAM_KEYS = setOf(
+            "code",
+            "state",
+            "access_token",
+            "id_token",
+            "refresh_token",
+            "token",
+            "oauth_token",
+            "oauth_verifier",
+            "error_description",
+            "session_state",
+            "ticket"
+        )
+
+        private fun normalizeValidScheme(scheme: String?): String? {
+            val normalized = scheme?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+            if (normalized[0] !in 'a'..'z') return null
+            val valid = normalized.all { c ->
+                c in 'a'..'z' || c in '0'..'9' || c == '+' || c == '-' || c == '.'
+            }
+            return if (valid) normalized else null
+        }
+
+        internal fun isEligibleExternalAppCallbackScheme(scheme: String?): Boolean {
+            val normalized = normalizeValidScheme(scheme) ?: return false
+            return normalized !in BLOCKED_CUSTOM_CALLBACK_SCHEMES && normalized !in SYSTEM_UTILITY_SCHEMES
+        }
+
+        internal fun isLikelyExternalAppAuthCallback(scheme: String?, url: String?): Boolean {
+            if (!isEligibleExternalAppCallbackScheme(scheme)) return false
+            val raw = url?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+            val colonIdx = raw.indexOf(':')
+            if (colonIdx <= 0 || colonIdx + 1 >= raw.length) return false
+            val afterScheme = raw.substring(colonIdx + 1)
+
+            val queryIdx = afterScheme.indexOf('?')
+            val fragIdx = afterScheme.indexOf('#')
+            val authorityPathEnd = when {
+                queryIdx >= 0 && fragIdx >= 0 -> minOf(queryIdx, fragIdx)
+                queryIdx >= 0 -> queryIdx
+                fragIdx >= 0 -> fragIdx
+                else -> afterScheme.length
+            }
+            val authorityAndPath = afterScheme.substring(0, authorityPathEnd)
+                .trimStart('/')
+                .lowercase(Locale.ROOT)
+            if (authorityAndPath.isNotEmpty()) {
+                val pathTokens = authorityAndPath.split('/', '-', '_', '.')
+                if (pathTokens.any { it in AUTH_CALLBACK_PATH_TOKENS }) {
+                    return true
+                }
+            }
+
+            val queryPart = if (queryIdx >= 0) {
+                val end = if (fragIdx > queryIdx) fragIdx else afterScheme.length
+                afterScheme.substring(queryIdx + 1, end)
+            } else {
+                ""
+            }
+            val fragmentPart = if (fragIdx >= 0) {
+                afterScheme.substring(fragIdx + 1)
+            } else {
+                ""
+            }
+            return hasAuthCallbackParam(queryPart) || hasAuthCallbackParam(fragmentPart)
+        }
+
+        private fun hasAuthCallbackParam(encodedParams: String): Boolean {
+            if (encodedParams.isBlank()) return false
+            val normalized = encodedParams.lowercase(Locale.ROOT)
+            for (pair in normalized.split('&')) {
+                val eqIdx = pair.indexOf('=')
+                if (eqIdx <= 0) continue
+                val key = pair.substring(0, eqIdx).trim()
+                if (key in AUTH_CALLBACK_PARAM_KEYS) return true
+            }
+            return false
+        }
+
+        internal fun resolveNonHttpEffectivePolicy(
+            policy: ExternalAppLinkPolicy,
+            hasGesture: Boolean
+        ): ExternalAppLinkPolicy {
+            // Never auto-launch an external app without an explicit user gesture.
+            return if (!hasGesture && policy == ExternalAppLinkPolicy.NATIVE_APP) {
+                ExternalAppLinkPolicy.ASK
+            } else {
+                policy
+            }
+        }
+
+        internal fun shouldAllowNonHttpNavigationWithoutGesture(
+            scheme: String?,
+            url: String?,
+            isForMainFrame: Boolean,
+            openedFromExternalApp: Boolean
+        ): Boolean {
+            if (!isForMainFrame || !openedFromExternalApp) return false
+            return isLikelyExternalAppAuthCallback(scheme, url)
+        }
 
         internal fun shouldPromptNonHttpUnderAlwaysInSwiftfox(
             scheme: String?,
-            fallbackUrl: String?
+            fallbackUrl: String?,
+            openedFromExternalApp: Boolean = false,
+            url: String? = null
         ): Boolean {
             if (!fallbackUrl.isNullOrBlank()) return false
-            val normalized = scheme?.trim()?.lowercase(Locale.ROOT) ?: return false
-            return normalized in SYSTEM_UTILITY_SCHEMES
+            val normalized = normalizeValidScheme(scheme) ?: return false
+            if (normalized in SYSTEM_UTILITY_SCHEMES) return true
+            return openedFromExternalApp && isLikelyExternalAppAuthCallback(normalized, url)
+        }
+
+        internal fun shouldCloseTabOnExternalAppLaunch(
+            openedFromExternalApp: Boolean,
+            scheme: String?,
+            fallbackUrl: String?,
+            url: String?
+        ): Boolean {
+            if (!openedFromExternalApp || !fallbackUrl.isNullOrBlank()) return false
+            return isLikelyExternalAppAuthCallback(scheme, url)
         }
 
         private val BLOCKED_CORS_HEADERS = mapOf(

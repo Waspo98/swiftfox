@@ -10,7 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 /**
- * Confirmation dialog shown when pressing system Back at the root of Swiftfox.
+ * Confirmation dialog shown when pressing system Back on the New Tab page.
  */
 @Composable
 fun ExitBrowserConfirmationDialog(

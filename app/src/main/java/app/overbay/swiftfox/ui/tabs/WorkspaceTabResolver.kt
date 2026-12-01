@@ -174,55 +174,49 @@ object WorkspaceTabResolver {
     }
 
     sealed interface BackCloseAction {
-        /** Close the active tab and focus [targetTab] (parent or MRU fallback). */
+        /** Close the active child tab and focus [targetTab] (parent or MRU sibling). */
         data class CloseAndSelectTab(val targetTab: BrowserTabUi) : BackCloseAction
 
-        /** Close the active externally-opened tab and land on a fresh Start Page. */
+        /** Close the active tab (regular or externally opened) and land on a New Tab page. */
         data object CloseToStartPage : BackCloseAction
+
+        /** Keep the active pinned, Essential, or Zen Pinned tab open and switch to a New Tab page. */
+        data object SwitchToStartPage : BackCloseAction
     }
 
     /**
-     * Returns true when pressing system Back at the start of the active tab's history should
-     * close the tab and immediately return to the external app that just launched Swiftfox.
-     */
-    fun isImmediateExternalReturnTab(state: BrowserUiState): Boolean {
-        val active = state.activeTab ?: return false
-        return active.openedFromExternalApp &&
-            state.immediateExternalReturnTabId == active.id &&
-            !active.isPinned &&
-            !active.isBoundWorkspaceTab &&
-            !active.isStartPage
-    }
-
-    /**
-     * Resolves what closing the active tab on Back should do when at the start of its history:
-     * - Child tabs (non-null [BrowserTabUi.parentTabId]) close to their parent or MRU sibling.
-     * - Externally-opened tabs ([BrowserTabUi.openedFromExternalApp]) always close to their parent,
-     *   MRU sibling, or a fresh Start Page so reopening Swiftfox later never traps the user in an
-     *   exit loop.
+     * Resolves what pressing Back at the start of the active tab's history should do:
+     * - New Tab / Start Page (`active == null || active.isStartPage`): returns `null` so system Back
+     *   can ONLY close/exit Swiftfox from the New Tab page.
+     * - Pinned / Essential / Zen Pinned tabs: returns [BackCloseAction.SwitchToStartPage] so the
+     *   pinned/bound tab stays open while Back returns to a New Tab page.
+     * - Externally-opened tabs ([BrowserTabUi.openedFromExternalApp]): always returns
+     *   [BackCloseAction.CloseToStartPage].
+     * - Child tabs (non-null [BrowserTabUi.parentTabId]): closes to parent or MRU sibling when
+     *   available, otherwise falls back to [BackCloseAction.CloseToStartPage].
+     * - Regular standalone tabs (normal or private): returns [BackCloseAction.CloseToStartPage].
      */
     fun resolveBackCloseAction(state: BrowserUiState): BackCloseAction? {
         val active = state.activeTab ?: return null
+        if (active.isStartPage) return null
+        if (active.isPinned || active.isBoundWorkspaceTab) {
+            return BackCloseAction.SwitchToStartPage
+        }
+        if (active.openedFromExternalApp) {
+            return BackCloseAction.CloseToStartPage
+        }
+
         val parentId = active.parentTabId
-        val isExternal = active.openedFromExternalApp
-        if ((parentId.isNullOrBlank() && !isExternal) ||
-            active.isPinned ||
-            active.isBoundWorkspaceTab ||
-            active.isStartPage
-        ) {
-            return null
-        }
-
-        val activeScopeSpaceId = if (active.isEssentialTab || active.spaceId == ESSENTIAL_GLOBAL_SPACE_ID) {
-            state.activeSpaceId
-        } else {
-            active.spaceId
-        }
-
-        // 1. Prefer the parent tab if it is still open, loaded, and valid to return to
-        //    (private children may return to a normal parent across modes; normal children
-        //    only return to a normal parent in the same Space or an Essential tab in scope).
         if (!parentId.isNullOrBlank()) {
+            val activeScopeSpaceId = if (active.isEssentialTab || active.spaceId == ESSENTIAL_GLOBAL_SPACE_ID) {
+                state.activeSpaceId
+            } else {
+                active.spaceId
+            }
+
+            // 1. Prefer the parent tab if it is still open, loaded, and valid to return to
+            //    (private children may return to a normal parent across modes; normal children
+            //    only return to a normal parent in the same Space or an Essential tab in scope).
             for (tab in state.tabs) {
                 if (tab.id == parentId && tab.id != active.id && !tab.isUnloaded) {
                     val parentEligible = if (active.isPrivate) {
@@ -240,29 +234,29 @@ object WorkspaceTabResolver {
                     if (parentEligible) return BackCloseAction.CloseAndSelectTab(tab)
                 }
             }
+
+            // 2. Parent was closed or unloaded: fall back to the most recently used loaded tab
+            //    in the same browsing scope, if any exists.
+            var bestFallback: BrowserTabUi? = null
+            for (tab in state.tabs) {
+                if (tab.id == active.id || tab.isUnloaded) continue
+                val eligible = if (active.isPrivate) {
+                    tab.isPrivate
+                } else {
+                    !tab.isPrivate && !tab.isEssentialTab && tab.spaceId == activeScopeSpaceId
+                }
+                if (eligible && (bestFallback == null || tab.lastAccessedAt > bestFallback.lastAccessedAt)) {
+                    bestFallback = tab
+                }
+            }
+            if (bestFallback != null) {
+                return BackCloseAction.CloseAndSelectTab(bestFallback)
+            }
         }
 
-        // 2. Parent was closed, unloaded, or not recorded (e.g. external tab after restart):
-        //    fall back to the most recently used loaded tab in the same browsing scope, if any exists.
-        var bestFallback: BrowserTabUi? = null
-        for (tab in state.tabs) {
-            if (tab.id == active.id || tab.isUnloaded) continue
-            val eligible = if (active.isPrivate) {
-                tab.isPrivate
-            } else {
-                !tab.isPrivate && !tab.isEssentialTab && tab.spaceId == activeScopeSpaceId
-            }
-            if (eligible && (bestFallback == null || tab.lastAccessedAt > bestFallback.lastAccessedAt)) {
-                bestFallback = tab
-            }
-        }
-        if (bestFallback != null) {
-            return BackCloseAction.CloseAndSelectTab(bestFallback)
-        }
-
-        // 3. Externally-opened tabs with no other loaded tab in scope still close cleanly
-        //    to a fresh Start Page rather than exiting Swiftfox.
-        return if (isExternal) BackCloseAction.CloseToStartPage else null
+        // 3. Regular tabs (and child tabs with no remaining parent/sibling in scope) close
+        //    cleanly to a New Tab page so system Back only exits Swiftfox from the New Tab page.
+        return BackCloseAction.CloseToStartPage
     }
 
     fun collectLoadedEssentialsAndPinsInScope(state: BrowserUiState): List<BrowserTabUi> {

@@ -133,11 +133,6 @@ internal fun BrowserViewModel.applyTabSelectionTransition(
         httpsErrorPrompt = if (selectImmediately) null else state.httpsErrorPrompt,
         permissionPrompt = if (selectImmediately) null else state.permissionPrompt,
         pendingPinCloseTarget = if (selectImmediately) null else state.pendingPinCloseTarget,
-        immediateExternalReturnTabId = if (selectImmediately && selectedTabId != state.immediateExternalReturnTabId) {
-            null
-        } else {
-            state.immediateExternalReturnTabId
-        },
         isExitConfirmDialogVisible = if (selectImmediately) false else state.isExitConfirmDialogVisible
     )
 }
@@ -391,11 +386,6 @@ internal fun BrowserViewModel.selectTabImpl(tabId: String) {
             httpsErrorPrompt = if (previousActive != tabId) null else state.httpsErrorPrompt,
             permissionPrompt = if (previousActive != tabId) null else state.permissionPrompt,
             pendingPinCloseTarget = null,
-            immediateExternalReturnTabId = if (tabId != state.immediateExternalReturnTabId) {
-                null
-            } else {
-                state.immediateExternalReturnTabId
-            },
             isExitConfirmDialogVisible = false
         )
     }
@@ -431,7 +421,8 @@ internal fun BrowserViewModel.closeTabInternal(
     allowDeletingPinned: Boolean,
     showClosedSnackbar: Boolean = true,
     explicitPreferredTabId: String? = null,
-    allowCrossModePreferred: Boolean = false
+    allowCrossModePreferred: Boolean = false,
+    selectStartPageAfterClose: Boolean = false
 ) {
     val state = _uiState.value
     val closing = state.tabs.firstOrNull { it.id == tabId } ?: return
@@ -515,8 +506,41 @@ internal fun BrowserViewModel.closeTabInternal(
     } else {
         closing.spaceId
     }
+    var tabsAfterClose = remaining
+    var persistedStartPageTab: BrowserTabUi? = null
     val nextActiveId = when {
         state.activeTabId != tabId -> state.activeTabId
+        selectStartPageAfterClose -> {
+            val existingBlank = WorkspaceTabResolver.findReusableBlankTab(
+                tabs = remaining,
+                activeTabId = null,
+                spaceId = fallbackSpaceId,
+                isPrivate = closing.isPrivate
+            )
+            if (existingBlank != null) {
+                val updatedBlank = existingBlank.copy(
+                    lastAccessedAt = System.currentTimeMillis(),
+                    loadError = null
+                )
+                persistedStartPageTab = updatedBlank
+                tabsAfterClose = remaining.map { if (it.id == existingBlank.id) updatedBlank else it }
+                updatedBlank.id
+            } else {
+                val resolvedMode = SiteModeResolver.resolve(null, null, state.activeProfile)
+                val freshStartTab = BrowserTabUi(
+                    id = UUID.randomUUID().toString(),
+                    spaceId = fallbackSpaceId,
+                    title = "New Tab",
+                    url = OmniboxEngine.NEW_TAB_URL,
+                    isPrivate = closing.isPrivate,
+                    resolvedSiteMode = resolvedMode,
+                    lastAccessedAt = System.currentTimeMillis()
+                )
+                persistedStartPageTab = freshStartTab
+                tabsAfterClose = remaining + freshStartTab
+                freshStartTab.id
+            }
+        }
         else -> WorkspaceTabResolver.resolveFallbackTabId(
             remainingTabs = remaining,
             activeSpaceId = fallbackSpaceId,
@@ -525,7 +549,7 @@ internal fun BrowserViewModel.closeTabInternal(
             allowCrossModePreferred = allowCrossModePreferred
         )
     }
-    val nextTab = nextActiveId?.let { id -> remaining.firstOrNull { it.id == id } }
+    val nextTab = nextActiveId?.let { id -> tabsAfterClose.firstOrNull { it.id == id } }
 
     if (state.permissionPrompt?.tabId == tabId || state.activeTabId == tabId) {
         state.permissionPrompt?.let(::denyPromptSilently)
@@ -557,7 +581,7 @@ internal fun BrowserViewModel.closeTabInternal(
             current.activeSpaceId
         }
         current.copy(
-            tabs = remaining,
+            tabs = tabsAfterClose,
             activeTabId = nextActiveId,
             isPrivateView = nextIsPrivateView,
             activeSpaceId = nextActiveSpaceId,
@@ -576,13 +600,11 @@ internal fun BrowserViewModel.closeTabInternal(
             externalAppPrompt = if (current.externalAppPrompt?.tabId == tabId || wasActive) null else current.externalAppPrompt,
             httpsErrorPrompt = if (current.httpsErrorPrompt?.tabId == tabId || wasActive) null else current.httpsErrorPrompt,
             permissionPrompt = if (current.permissionPrompt?.tabId == tabId || wasActive) null else current.permissionPrompt,
-            immediateExternalReturnTabId = if (current.immediateExternalReturnTabId == tabId || wasActive) {
-                null
-            } else {
-                current.immediateExternalReturnTabId
-            },
             isExitConfirmDialogVisible = false
         )
+    }
+    if (!closing.isPrivate) {
+        persistedStartPageTab?.let { persistTab(it) }
     }
     // Clean up after _uiState has dropped the closing tab (and any superseded recentlyClosedTab)
     cleanupUnusedCustomImage(prevRecentlyClosedIcon)
@@ -626,7 +648,8 @@ internal fun BrowserViewModel.undoCloseTabImpl() {
         customIcon = closed.customIcon,
         customTitle = closed.customTitle,
         pinnedUrl = closed.pinnedUrl,
-        folderId = closed.folderId
+        folderId = closed.folderId,
+        openedFromExternalApp = closed.openedFromExternalApp
     )
 }
 

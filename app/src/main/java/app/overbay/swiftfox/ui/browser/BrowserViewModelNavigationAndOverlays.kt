@@ -84,7 +84,6 @@ internal fun BrowserViewModel.navigateActiveTabImpl(url: String) {
             externalAppPrompt = null,
             httpsErrorPrompt = null,
             permissionPrompt = null,
-            immediateExternalReturnTabId = null,
             isExitConfirmDialogVisible = false
         )
     }
@@ -154,13 +153,6 @@ internal fun BrowserViewModel.openExternalIncomingIntentImpl(intent: Intent?) {
     if (intent.action == Intent.ACTION_MAIN ||
         (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
     ) {
-        _uiState.update {
-            if (it.immediateExternalReturnTabId != null) {
-                it.copy(immediateExternalReturnTabId = null)
-            } else {
-                it
-            }
-        }
         return
     }
     val launchedWebAppId = intent.getStringExtra(WebAppShortcutManager.EXTRA_WEB_APP_ID)
@@ -205,18 +197,14 @@ internal fun BrowserViewModel.openExternalIncomingIntentImpl(intent: Intent?) {
         }
     }
     if (!enqueueOnly) {
-        val previousActiveId = _uiState.value.activeTab?.takeIf { !it.isPrivate }?.id
-        val created = createTab(
+        createTab(
             url = targetUrl,
             isPrivate = false,
             selectImmediately = true,
-            parentTabId = if (isExternalApp) previousActiveId else null,
+            parentTabId = null,
             dismissAllOverlays = true,
             openedFromExternalApp = isExternalApp
         )
-        if (isExternalApp) {
-            _uiState.update { it.copy(immediateExternalReturnTabId = created.id) }
-        }
     }
 }
 
@@ -291,13 +279,11 @@ internal fun BrowserViewModel.applyOmniboxSuggestionQueryImpl(query: String) {
 }
 
 enum class SystemBackOutcome {
-    /** Handled inside Swiftfox (WebView back or closed tab to previous tab / Start Page). */
+    /** Handled inside Swiftfox (WebView back, closed tab, or returned to a New Tab page). */
     CONSUMED,
-    /** Closed an immediate external-launch tab and should return to the calling app. */
-    EXIT_TO_CALLING_APP,
-    /** At root with exit confirmation enabled: prompt user before leaving Swiftfox. */
+    /** On the New Tab page with exit confirmation enabled: prompt user before leaving Swiftfox. */
     CONFIRM_EXIT,
-    /** At root with exit confirmation disabled: leave Swiftfox immediately. */
+    /** On the New Tab page with exit confirmation disabled: leave Swiftfox immediately. */
     EXIT_IMMEDIATELY
 }
 
@@ -309,7 +295,7 @@ private fun BrowserViewModel.performBackCloseAction(
         closeTabInternal(
             tabId = active.id,
             allowDeletingPinned = false,
-            showClosedSnackbar = active.openedFromExternalApp,
+            showClosedSnackbar = false,
             explicitPreferredTabId = action.targetTab.id,
             allowCrossModePreferred = true
         )
@@ -321,7 +307,22 @@ private fun BrowserViewModel.performBackCloseAction(
             allowDeletingPinned = false,
             showClosedSnackbar = true,
             explicitPreferredTabId = null,
-            allowCrossModePreferred = false
+            allowCrossModePreferred = false,
+            selectStartPageAfterClose = true
+        )
+        true
+    }
+    WorkspaceTabResolver.BackCloseAction.SwitchToStartPage -> {
+        val targetSpaceId = if (active.isEssentialTab || active.spaceId == WorkspaceTabResolver.ESSENTIAL_GLOBAL_SPACE_ID) {
+            state.activeSpaceId
+        } else {
+            active.spaceId
+        }
+        createTab(
+            url = OmniboxEngine.NEW_TAB_URL,
+            isPrivate = active.isPrivate,
+            spaceId = targetSpaceId,
+            selectImmediately = true
         )
         true
     }
@@ -331,6 +332,7 @@ private fun BrowserViewModel.performBackCloseAction(
 internal fun BrowserViewModel.goBackImpl(): Boolean {
     val state = _uiState.value
     val active = state.activeTab ?: return false
+    if (active.isStartPage) return false
     val session = pool.getExisting(active.id)
     if (session != null && session.canGoBack()) {
         session.goBack()
@@ -342,21 +344,11 @@ internal fun BrowserViewModel.goBackImpl(): Boolean {
 internal fun BrowserViewModel.handleSystemBackNavigationImpl(): SystemBackOutcome {
     val state = _uiState.value
     val active = state.activeTab
-    if (active != null) {
+    if (active != null && !active.isStartPage) {
         val session = pool.getExisting(active.id)
         if (session != null && session.canGoBack()) {
             session.goBack()
             return SystemBackOutcome.CONSUMED
-        }
-        if (WorkspaceTabResolver.isImmediateExternalReturnTab(state)) {
-            closeTabInternal(
-                tabId = active.id,
-                allowDeletingPinned = false,
-                showClosedSnackbar = false,
-                explicitPreferredTabId = active.parentTabId,
-                allowCrossModePreferred = true
-            )
-            return SystemBackOutcome.EXIT_TO_CALLING_APP
         }
         if (performBackCloseAction(state, active)) {
             return SystemBackOutcome.CONSUMED

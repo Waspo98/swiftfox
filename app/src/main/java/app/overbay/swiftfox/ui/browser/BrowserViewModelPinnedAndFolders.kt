@@ -281,12 +281,7 @@ internal fun BrowserViewModel.setTabPinnedImpl(tabId: String, pinned: Boolean) {
         )
         state.copy(
             pinnedFolders = normalized.folders,
-            tabs = normalized.tabs,
-            immediateExternalReturnTabId = if (pinned && state.immediateExternalReturnTabId == tabId) {
-                null
-            } else {
-                state.immediateExternalReturnTabId
-            }
+            tabs = normalized.tabs
         )
     }
     persistSpacePinnedState(target.spaceId, includeRegularTabs = true, scheduleSwiftfoxPush = true)

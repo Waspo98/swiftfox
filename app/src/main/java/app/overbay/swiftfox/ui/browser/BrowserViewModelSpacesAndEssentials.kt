@@ -63,7 +63,6 @@ internal fun BrowserViewModel.selectSpaceImpl(spaceId: String) {
                 externalAppPrompt = null,
                 httpsErrorPrompt = null,
                 permissionPrompt = null,
-                immediateExternalReturnTabId = null,
                 isExitConfirmDialogVisible = false
             )
         }
@@ -83,7 +82,6 @@ internal fun BrowserViewModel.selectSpaceImpl(spaceId: String) {
                 externalAppPrompt = null,
                 httpsErrorPrompt = null,
                 permissionPrompt = null,
-                immediateExternalReturnTabId = null,
                 isExitConfirmDialogVisible = false
             )
         }
@@ -120,7 +118,6 @@ internal fun BrowserViewModel.togglePrivateViewImpl(enabled: Boolean) {
                     externalAppPrompt = null,
                     httpsErrorPrompt = null,
                     permissionPrompt = null,
-                    immediateExternalReturnTabId = null,
                     isExitConfirmDialogVisible = false
                 )
             }
@@ -939,11 +936,6 @@ internal fun BrowserViewModel.promoteOrAddTabToEssentials(tab: BrowserTabUi) {
                 }
             } else {
                 current.tabs
-            },
-            immediateExternalReturnTabId = if (shouldConvertInPlace && current.immediateExternalReturnTabId == tab.id) {
-                null
-            } else {
-                current.immediateExternalReturnTabId
             }
         )
     }

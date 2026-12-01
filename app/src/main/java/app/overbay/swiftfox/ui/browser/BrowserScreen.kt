@@ -163,7 +163,6 @@ fun BrowserScreen(
         state.isFoldedSidebarOpen ||
         state.findInPage.visible ||
         state.canActiveTabGoBack ||
-        state.canImmediateExternalBackExit ||
         state.settings.confirmExitOnBack
 
     BackHandler(enabled = shouldHandleBack) {
@@ -183,7 +182,6 @@ fun BrowserScreen(
             else -> {
                 when (viewModel.handleSystemBackNavigation()) {
                     SystemBackOutcome.CONSUMED -> Unit
-                    SystemBackOutcome.EXIT_TO_CALLING_APP -> onExitApp()
                     SystemBackOutcome.CONFIRM_EXIT -> viewModel.showExitConfirmDialog()
                     SystemBackOutcome.EXIT_IMMEDIATELY -> onExitApp()
                 }

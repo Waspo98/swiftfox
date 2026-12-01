@@ -736,7 +736,7 @@ internal fun LazyListScope.searchGesturesSettingsItems(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             SettingsSwitchRow(
                 title = "Confirm before exiting with Back",
-                subtitle = "Ask before leaving Swiftfox when pressing system Back at the start of a tab",
+                subtitle = "Ask before leaving Swiftfox when pressing system Back on the New Tab page",
                 checked = settings.confirmExitOnBack,
                 onCheckedChange = { viewModel.setConfirmExitOnBack(it) }
             )

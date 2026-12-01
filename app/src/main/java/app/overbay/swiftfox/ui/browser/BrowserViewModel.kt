@@ -420,11 +420,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun onAppBackgrounded() {
         _uiState.update {
-            if (it.immediateExternalReturnTabId != null || it.isExitConfirmDialogVisible) {
-                it.copy(
-                    immediateExternalReturnTabId = null,
-                    isExitConfirmDialogVisible = false
-                )
+            if (it.isExitConfirmDialogVisible) {
+                it.copy(isExitConfirmDialogVisible = false)
             } else {
                 it
             }

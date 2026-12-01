@@ -498,18 +498,14 @@ internal fun BrowserViewModel.observePersistence() {
                 else pendingIncomingIntents.toList().also { pendingIncomingIntents.clear() }
             }
             queued.forEach { incoming ->
-                val previousActiveId = _uiState.value.activeTab?.takeIf { !it.isPrivate }?.id
-                val created = createTab(
+                createTab(
                     url = incoming.url,
                     isPrivate = false,
                     selectImmediately = true,
-                    parentTabId = if (incoming.isExternalApp) previousActiveId else null,
+                    parentTabId = null,
                     dismissAllOverlays = true,
                     openedFromExternalApp = incoming.isExternalApp
                 )
-                if (incoming.isExternalApp) {
-                    _uiState.update { it.copy(immediateExternalReturnTabId = created.id) }
-                }
             }
             syncActiveTabProgressAndBlocked()
             runAutoClearStaleTabsIfNeeded()

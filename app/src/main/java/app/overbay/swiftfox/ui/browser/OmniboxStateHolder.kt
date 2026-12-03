@@ -55,7 +55,8 @@ internal class OmniboxStateHolder(
     private val browserStateProvider: () -> BrowserUiState,
     private val bookmarksProvider: () -> List<BookmarkEntity> = { emptyList() },
     private val historyProvider: () -> List<HistoryEntity> = { emptyList() },
-    private val syncedRemoteTabsProvider: () -> List<SyncedRemoteTabEntity> = { emptyList() }
+    private val syncedRemoteTabsProvider: () -> List<SyncedRemoteTabEntity> = { emptyList() },
+    private val onPreconnectOrigin: (String) -> Unit = {}
 ) {
     constructor(
         scope: CoroutineScope,
@@ -65,7 +66,8 @@ internal class OmniboxStateHolder(
         browserStateProvider: () -> BrowserUiState,
         bookmarksProvider: () -> List<BookmarkEntity> = { emptyList() },
         historyProvider: () -> List<HistoryEntity> = { emptyList() },
-        syncedRemoteTabsProvider: () -> List<SyncedRemoteTabEntity> = { emptyList() }
+        syncedRemoteTabsProvider: () -> List<SyncedRemoteTabEntity> = { emptyList() },
+        onPreconnectOrigin: (String) -> Unit = {}
     ) : this(
         scope = scope,
         backend = object : OmniboxSuggestionBackend {
@@ -88,7 +90,8 @@ internal class OmniboxStateHolder(
         browserStateProvider = browserStateProvider,
         bookmarksProvider = bookmarksProvider,
         historyProvider = historyProvider,
-        syncedRemoteTabsProvider = syncedRemoteTabsProvider
+        syncedRemoteTabsProvider = syncedRemoteTabsProvider,
+        onPreconnectOrigin = onPreconnectOrigin
     )
     private val _state = MutableStateFlow(OmniboxUiState())
     val state: StateFlow<OmniboxUiState> = _state.asStateFlow()
@@ -272,6 +275,13 @@ internal class OmniboxStateHolder(
             val trimmed = query.trim()
             val currentBrowserState = browserStateProvider()
             val inPrivate = currentBrowserState.isPrivateView || currentBrowserState.activeTab?.isPrivate == true
+            if (!inPrivate && instantAutocomplete != null) {
+                val targetUrl = instantAutocomplete.targetUrl
+                val origin = app.overbay.swiftfox.engine.ScriptInjector.extractOrigin(targetUrl)
+                if (origin != null && origin.startsWith("https://", ignoreCase = true)) {
+                    onPreconnectOrigin(origin)
+                }
+            }
             val results = mutableListOf<OmniboxSuggestion>()
 
             when (activeScope) {

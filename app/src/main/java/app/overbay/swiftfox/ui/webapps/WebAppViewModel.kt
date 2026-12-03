@@ -30,11 +30,14 @@ import app.overbay.swiftfox.engine.BackgroundMediaService
 import app.overbay.swiftfox.engine.BrowserSession
 import app.overbay.swiftfox.engine.ContextMenuHit
 import app.overbay.swiftfox.engine.ExternalAppPrompt
+import app.overbay.swiftfox.engine.HttpAuthPrompt
 import app.overbay.swiftfox.engine.HttpsUpgradeErrorPrompt
+import app.overbay.swiftfox.engine.JsDialogPrompt
 import app.overbay.swiftfox.engine.NetworkErrorDiagnostics
 import app.overbay.swiftfox.engine.ScriptInjector
 import app.overbay.swiftfox.engine.SessionHostCallbacks
 import app.overbay.swiftfox.engine.SitePermissionPrompt
+import app.overbay.swiftfox.engine.SslErrorPrompt
 import app.overbay.swiftfox.features.adblock.AdblockEngineStatus
 import app.overbay.swiftfox.features.darkreader.DarkReaderConfig
 import app.overbay.swiftfox.features.omnibox.OmniboxEngine
@@ -92,6 +95,9 @@ data class WebAppUiState(
     val contextMenuHit: ContextMenuHit? = null,
     val externalAppPrompt: ExternalAppPrompt? = null,
     val httpsErrorPrompt: HttpsUpgradeErrorPrompt? = null,
+    val sslErrorPrompt: SslErrorPrompt? = null,
+    val httpAuthPrompt: HttpAuthPrompt? = null,
+    val jsDialogPrompt: JsDialogPrompt? = null,
     val permissionPrompt: SitePermissionPrompt? = null,
     val loadError: MainFrameLoadError? = null,
     val isFullscreenVideo: Boolean = false,
@@ -142,6 +148,7 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
     var onShowFullscreenViewBridge: ((View, WebChromeClient.CustomViewCallback) -> Unit)? = null
     var onHideFullscreenViewBridge: (() -> Unit)? = null
     var onSystemDarkThemeProvider: (() -> Boolean)? = null
+    var onClientCertRequestBridge: ((android.webkit.ClientCertRequest) -> Unit)? = null
 
     private var boundHostContext: Context = application
     private var mainSession: BrowserSession? = null
@@ -576,6 +583,39 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
 
         override fun onHttpsOnlyFailure(prompt: HttpsUpgradeErrorPrompt) {
             _uiState.update { it.copy(httpsErrorPrompt = prompt) }
+        }
+
+        override fun onSslErrorPrompt(prompt: SslErrorPrompt) {
+            _uiState.value.sslErrorPrompt?.let { prev ->
+                if (prev.handler !== prompt.handler) runCatching { prev.handler.cancel() }
+            }
+            _uiState.update { it.copy(sslErrorPrompt = prompt) }
+        }
+
+        override fun onHttpAuthPrompt(prompt: HttpAuthPrompt) {
+            _uiState.value.httpAuthPrompt?.let { prev ->
+                if (prev.handler !== prompt.handler) runCatching { prev.handler.cancel() }
+            }
+            _uiState.update { it.copy(httpAuthPrompt = prompt) }
+        }
+
+        override fun onClientCertRequest(request: android.webkit.ClientCertRequest) {
+            val bridge = onClientCertRequestBridge
+            if (bridge != null) {
+                bridge(request)
+            } else {
+                request.ignore()
+            }
+        }
+
+        override fun onJsDialogPrompt(prompt: JsDialogPrompt) {
+            _uiState.value.jsDialogPrompt?.let { prev ->
+                runCatching {
+                    prev.promptResult?.cancel()
+                    prev.result?.cancel()
+                }
+            }
+            _uiState.update { it.copy(jsDialogPrompt = prompt) }
         }
 
         override fun onMainFrameLoadError(tabId: String, url: String, errorCode: Int, description: String) {
@@ -1524,6 +1564,54 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun resolveSslErrorPrompt(proceedAnyway: Boolean) {
+        val prompt = _uiState.value.sslErrorPrompt ?: return
+        _uiState.update { it.copy(sslErrorPrompt = null) }
+        if (proceedAnyway) {
+            sessionForId(prompt.tabId)?.webViewClient?.approveSslErrorForSession(prompt.host, prompt.primaryError)
+            runCatching { prompt.handler.proceed() }
+        } else {
+            runCatching { prompt.handler.cancel() }
+            if (mainSession?.canGoBack() == true) {
+                mainSession?.goBack()
+            }
+        }
+    }
+
+    fun resolveHttpAuthPrompt(username: String?, password: String?) {
+        val prompt = _uiState.value.httpAuthPrompt ?: return
+        _uiState.update { it.copy(httpAuthPrompt = null) }
+        if (username != null && password != null) {
+            runCatching { prompt.handler.proceed(username, password) }
+        } else {
+            runCatching { prompt.handler.cancel() }
+        }
+    }
+
+    fun resolveJsDialogPrompt(
+        confirm: Boolean,
+        inputText: String?,
+        suppressFutureDialogs: Boolean
+    ) {
+        val prompt = _uiState.value.jsDialogPrompt ?: return
+        _uiState.update { it.copy(jsDialogPrompt = null) }
+        if (suppressFutureDialogs && prompt.origin.isNotBlank()) {
+            sessionForId(prompt.tabId)?.chromeClient?.suppressJsDialogsForOrigin(prompt.origin)
+        }
+        if (confirm) {
+            if (prompt.promptResult != null) {
+                runCatching { prompt.promptResult.confirm(inputText.orEmpty()) }
+            } else {
+                runCatching { prompt.result?.confirm() }
+            }
+        } else {
+            runCatching {
+                prompt.promptResult?.cancel()
+                prompt.result?.cancel()
+            }
+        }
+    }
+
     fun resolvePermissionPrompt(allow: Boolean, rememberForSite: Boolean) {
         val prompt = _uiState.value.permissionPrompt ?: return
         _uiState.update { it.copy(permissionPrompt = null) }
@@ -1752,6 +1840,14 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
         pageStartedInjectJob?.cancel()
         pageFinishedInjectJob?.cancel()
         loadErrorDiagJob?.cancel()
+        _uiState.value.sslErrorPrompt?.let { runCatching { it.handler.cancel() } }
+        _uiState.value.httpAuthPrompt?.let { runCatching { it.handler.cancel() } }
+        _uiState.value.jsDialogPrompt?.let {
+            runCatching {
+                it.promptResult?.cancel()
+                it.result?.cancel()
+            }
+        }
         splashTimeoutJob?.cancel()
         popupSession?.destroy()
         popupSession = null

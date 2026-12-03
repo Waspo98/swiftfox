@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: BrowserViewModel by viewModels()
 
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingCaptureOutputUri: Uri? = null
     private var pendingRuntimePermissionCallback: ((Map<String, Boolean>) -> Unit)? = null
     private var fullscreenCustomView: View? = null
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
@@ -73,10 +74,16 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val callback = pendingFileCallback
+        val captureUri = pendingCaptureOutputUri
         pendingFileCallback = null
+        pendingCaptureOutputUri = null
         if (callback == null) return@registerForActivityResult
 
-        val uris = parseFileChooserResult(result.resultCode, result.data)
+        val uris = app.overbay.swiftfox.engine.FileChooserCameraHelper.parseResultWithCaptureFallback(
+            resultCode = result.resultCode,
+            data = result.data,
+            pendingCaptureUri = captureUri
+        )
         callback.onReceiveValue(uris)
     }
 
@@ -395,13 +402,27 @@ class MainActivity : ComponentActivity() {
         viewModel.onShowFileChooserBridge = { callback, chooserIntent ->
             pendingFileCallback?.onReceiveValue(null)
             pendingFileCallback = callback
+            val prepared = app.overbay.swiftfox.engine.FileChooserCameraHelper.prepareChooserIntent(
+                this,
+                chooserIntent
+            )
+            pendingCaptureOutputUri = prepared.captureOutputUri
             runCatching {
-                fileChooserLauncher.launch(chooserIntent)
+                fileChooserLauncher.launch(prepared.intent)
                 true
             }.getOrElse {
                 pendingFileCallback = null
+                pendingCaptureOutputUri = null
                 false
             }
+        }
+
+        viewModel.onClientCertRequestBridge = { request ->
+            app.overbay.swiftfox.engine.FileChooserCameraHelper.handleClientCertRequest(
+                activity = this,
+                request = request,
+                ioScope = lifecycleScope
+            )
         }
 
         viewModel.onRequestAndroidPermissionsBridge = { permissions, onResult ->
@@ -484,6 +505,7 @@ class MainActivity : ComponentActivity() {
         viewModel.onRequestAndroidPermissionsBridge = null
         viewModel.onShowFullscreenViewBridge = null
         viewModel.onHideFullscreenViewBridge = null
+        viewModel.onClientCertRequestBridge = null
         viewModel.onImportUserscriptFileBridge = null
         viewModel.onImportBookmarksHtmlBridge = null
         viewModel.onExportBookmarksHtmlBridge = null

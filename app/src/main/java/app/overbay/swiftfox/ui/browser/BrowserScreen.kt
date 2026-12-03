@@ -70,8 +70,11 @@ import app.overbay.swiftfox.features.reader.ReaderArticle
 import app.overbay.swiftfox.ui.components.ContextMenuBottomSheet
 import app.overbay.swiftfox.ui.components.ExitBrowserConfirmationDialog
 import app.overbay.swiftfox.ui.components.ExternalAppDialog
+import app.overbay.swiftfox.ui.components.HttpBasicAuthDialog
 import app.overbay.swiftfox.ui.components.HttpsFallbackDialog
 import app.overbay.swiftfox.ui.components.SitePermissionDialog
+import app.overbay.swiftfox.ui.components.SslCertificateErrorDialog
+import app.overbay.swiftfox.ui.components.WebJsDialog
 import app.overbay.swiftfox.ui.reader.ReaderModeOverlay
 import app.overbay.swiftfox.ui.settings.BookmarksOverlay
 import app.overbay.swiftfox.ui.settings.DownloadsOverlay
@@ -1062,6 +1065,31 @@ fun BrowserScreen(
                 onCancel = { viewModel.resolveHttpsErrorPrompt(allowHttpForSite = false) }
             )
         }
+
+        // SSL Certificate Error Prompt
+        SslCertificateErrorDialog(
+            prompt = state.sslErrorPrompt,
+            onGoBack = { viewModel.resolveSslErrorPrompt(proceedAnyway = false) },
+            onProceedAnyway = { viewModel.resolveSslErrorPrompt(proceedAnyway = true) }
+        )
+
+        // HTTP Basic / Digest Auth Prompt
+        HttpBasicAuthDialog(
+            prompt = state.httpAuthPrompt,
+            onCancel = { viewModel.resolveHttpAuthPrompt(username = null, password = null) },
+            onSubmit = { user, pass -> viewModel.resolveHttpAuthPrompt(user, pass) }
+        )
+
+        // JS Alert / Confirm / Prompt / BeforeUnload Dialog
+        WebJsDialog(
+            prompt = state.jsDialogPrompt,
+            onConfirm = { input, suppress ->
+                viewModel.resolveJsDialogPrompt(confirm = true, inputText = input, suppressFutureDialogs = suppress)
+            },
+            onCancel = { suppress ->
+                viewModel.resolveJsDialogPrompt(confirm = false, inputText = null, suppressFutureDialogs = suppress)
+            }
+        )
 
         // Per-Site Permission Prompt
         state.permissionPrompt?.let { prompt ->

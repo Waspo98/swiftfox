@@ -696,24 +696,31 @@ class BrowserSessionAndDiagnosticsTest {
     }
 
     @Test
-    fun extractChromiumVersionAndDesktopUaMirrorRealWebViewMajorVersion() {
+    fun extractChromiumVersionAndDesktopUaBuildHonestTabletAndExplicitLinuxAgents() {
         val rawTabletUa = "Mozilla/5.0 (Linux; Android 15; Pixel Tablet Build/AP3A; wv) " +
-            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/151.0.7900.42 Safari/537.36"
+            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/151.0.7900.42 Mobile Safari/537.36"
 
         assertEquals("151" to "151.0.7900.42", BrowserSession.extractChromiumVersion(rawTabletUa))
+        // Default Desktop mode uses an honest Android Tablet UA (strips ; wv, Version/4.0, and Mobile)
+        assertEquals(
+            "Mozilla/5.0 (Linux; Android 15; Pixel Tablet Build/AP3A) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.7900.42 Safari/537.36",
+            BrowserSession.buildDesktopUserAgent(rawTabletUa)
+        )
+        // Explicit Linux Desktop escape hatch preserves real Chromium major version
         assertEquals(
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
-            BrowserSession.buildDesktopUserAgent(rawTabletUa)
+            BrowserSession.buildLinuxDesktopUserAgent(rawTabletUa)
         )
         assertNull(BrowserSession.extractChromiumVersion("CustomAgent/1.0"))
         assertEquals(
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
-            BrowserSession.buildDesktopUserAgent("CustomAgent/1.0")
+            BrowserSession.buildLinuxDesktopUserAgent("CustomAgent/1.0")
         )
     }
 
     @Test
-    fun userAgentMetadataReplacesAndroidWebViewAndSyncsDesktopClientHints() {
+    fun userAgentMetadataSyncsHonestTabletLinuxAndCustomClientHints() {
         val rawTabletUa = "Mozilla/5.0 (Linux; Android 15; Pixel Tablet Build/AP3A; wv) " +
             "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/151.0.7900.42 Safari/537.36"
         val baseWebViewMetadata = UserAgentMetadata.Builder()
@@ -745,6 +752,7 @@ class BrowserSessionAndDiagnosticsTest {
             .setBitness(UserAgentMetadata.BITNESS_DEFAULT)
             .build()
 
+        // Default Desktop mode keeps honest Android platform & model while setting mobile = false
         val desktopMeta = BrowserSession.buildDesktopUserAgentMetadata(
             rawUa = rawTabletUa,
             baseMetadata = baseWebViewMetadata,
@@ -755,13 +763,33 @@ class BrowserSessionAndDiagnosticsTest {
         assertEquals("151", desktopBrands["Google Chrome"]?.majorVersion)
         assertEquals("151", desktopBrands["Chromium"]?.majorVersion)
         assertEquals("99", desktopBrands["Not(A:Brand"]?.majorVersion)
-        assertEquals("Linux", desktopMeta.platform)
-        assertEquals("", desktopMeta.platformVersion)
-        assertEquals("x86", desktopMeta.architecture)
-        assertEquals(64, desktopMeta.bitness)
-        assertEquals("", desktopMeta.model)
+        assertEquals("Android", desktopMeta.platform)
+        assertEquals("15.0.0", desktopMeta.platformVersion)
+        assertEquals("Pixel Tablet", desktopMeta.model)
         assertFalse(desktopMeta.isMobile)
-        assertFalse(desktopMeta.isWow64)
+
+        // Explicit Linux spoof preset sets Linux x86_64
+        val linuxMeta = BrowserSession.buildLinuxDesktopUserAgentMetadata(
+            rawUa = rawTabletUa,
+            baseMetadata = baseWebViewMetadata,
+            includeDesktopFormFactor = false
+        )
+        assertEquals("Linux", linuxMeta.platform)
+        assertEquals("x86", linuxMeta.architecture)
+        assertEquals(64, linuxMeta.bitness)
+        assertEquals("", linuxMeta.model)
+        assertFalse(linuxMeta.isMobile)
+
+        // Custom UA aligns platform & mobile hint instead of leaking Android WebView
+        val iosMeta = BrowserSession.buildCustomUserAgentMetadata(
+            customUa = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) Mobile/15E148 Safari/604.1",
+            rawUa = rawTabletUa,
+            baseMetadata = baseWebViewMetadata,
+            includeFormFactors = false
+        )
+        assertFalse(iosMeta.brandVersionList.any { it.brand == "Android WebView" })
+        assertEquals("iOS", iosMeta.platform)
+        assertTrue(iosMeta.isMobile)
 
         val mobileMeta = BrowserSession.buildMobileUserAgentMetadata(
             rawUa = rawTabletUa,
@@ -786,7 +814,15 @@ class BrowserSessionAndDiagnosticsTest {
         assertEquals("149", desktopBrands["Google Chrome"]?.majorVersion)
         assertEquals("149.0.1234.5", desktopBrands["Google Chrome"]?.fullVersion)
         assertEquals("149", desktopBrands["Chromium"]?.majorVersion)
-        assertEquals("Linux", desktopMeta.platform)
+        assertEquals("Android", desktopMeta.platform)
         assertFalse(desktopMeta.isMobile)
+    }
+
+    @Test
+    fun wideViewportScriptTargets1120pxAndStopsObserverOnLoad() {
+        val js = app.overbay.swiftfox.engine.ScriptInjector.buildEnsureWideViewportScript(1120)
+        assertTrue(js.contains("width=1120"))
+        assertTrue(js.contains("stopObserver"))
+        assertTrue(js.contains("document.head || document.documentElement"))
     }
 }

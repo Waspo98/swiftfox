@@ -107,6 +107,19 @@ interface SessionHostCallbacks : WebNavigationCallbacks, WebChromeCallbacks {
     fun onUserscriptXmlHttpRequest(tabId: String, pageUrl: String, scriptId: String, reqId: String, requestJson: String)
     fun onUserscriptAbortXmlHttpRequest(tabId: String, reqId: String)
     fun onPwaChannelMessage(tabId: String, pageUrl: String, event: String, json: String) {}
+    override fun onSslErrorPrompt(prompt: SslErrorPrompt) {
+        prompt.handler.cancel()
+    }
+    override fun onHttpAuthPrompt(prompt: HttpAuthPrompt) {
+        prompt.handler.cancel()
+    }
+    override fun onClientCertRequest(request: android.webkit.ClientCertRequest) {
+        request.ignore()
+    }
+    override fun onJsDialogPrompt(prompt: JsDialogPrompt) {
+        prompt.result?.cancel()
+        prompt.promptResult?.cancel()
+    }
 }
 
 class BrowserSession(
@@ -286,6 +299,14 @@ class BrowserSession(
             currentCallbacks.onUserscriptAbortXmlHttpRequest(tabId, reqId)
         override fun onPwaChannelMessage(tabId: String, pageUrl: String, event: String, json: String) =
             currentCallbacks.onPwaChannelMessage(tabId, pageUrl, event, json)
+        override fun onSslErrorPrompt(prompt: SslErrorPrompt) =
+            currentCallbacks.onSslErrorPrompt(prompt)
+        override fun onHttpAuthPrompt(prompt: HttpAuthPrompt) =
+            currentCallbacks.onHttpAuthPrompt(prompt)
+        override fun onClientCertRequest(request: android.webkit.ClientCertRequest) =
+            currentCallbacks.onClientCertRequest(request)
+        override fun onJsDialogPrompt(prompt: JsDialogPrompt) =
+            currentCallbacks.onJsDialogPrompt(prompt)
     }
 
     private val mutableContext = MutableContextWrapper(context)
@@ -307,13 +328,16 @@ class BrowserSession(
         mediaTokenProvider = { tokens.mediaToken },
         isPrivate = isPrivate
     )
+    val chromeClient: SwiftfoxChromeClient = SwiftfoxChromeClient(tabId, callbackProxy)
     private val rawDefaultUserAgent: String
     private val defaultMobileUserAgent: String
     private val desktopUserAgent: String
+    private val linuxDesktopUserAgent: String
     private val defaultUserAgentMetadata: UserAgentMetadata?
     private val documentStartHandlers = mutableListOf<ScriptHandler>()
     private var touchScrollGateHandler: ScriptHandler? = null
     private var mobileViewportHandler: ScriptHandler? = null
+    private var wideViewportHandler: ScriptHandler? = null
     private var prepaintDarkHandler: ScriptHandler? = null
     private var lastPrepaintDarkScript: String? = null
     private var subframeDarkRuntimeHandler: ScriptHandler? = null
@@ -362,6 +386,7 @@ class BrowserSession(
         rawDefaultUserAgent = runCatching { webView.settings.userAgentString }.getOrDefault("")
         defaultMobileUserAgent = sanitizeMobileUserAgent(rawDefaultUserAgent)
         desktopUserAgent = buildDesktopUserAgent(rawDefaultUserAgent)
+        linuxDesktopUserAgent = buildLinuxDesktopUserAgent(rawDefaultUserAgent)
         defaultUserAgentMetadata = if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
             runCatching { WebSettingsCompat.getUserAgentMetadata(webView.settings) }.getOrNull()
         } else {
@@ -443,7 +468,7 @@ class BrowserSession(
             setSupportZoom(true)
             useWideViewPort = true
             loadWithOverviewMode = !forceMobileViewport
-            mediaPlaybackRequiresUserGesture = false
+            mediaPlaybackRequiresUserGesture = true
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(true)
             allowFileAccess = false
@@ -451,6 +476,24 @@ class BrowserSession(
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             if (isPrivate) {
                 cacheMode = WebSettings.LOAD_NO_CACHE
+            }
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
+            runCatching {
+                WebSettingsCompat.setWebAuthenticationSupport(
+                    webView.settings,
+                    WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER
+                )
+            }
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.PAYMENT_REQUEST)) {
+            runCatching {
+                WebSettingsCompat.setPaymentRequestEnabled(webView.settings, true)
+            }
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.BACK_FORWARD_CACHE)) {
+            runCatching {
+                WebSettingsCompat.setBackForwardCacheEnabled(webView.settings, true)
             }
         }
         applyUserAgentAndClientHints(mode = SiteMode.MOBILE, customUserAgent = null)
@@ -473,7 +516,7 @@ class BrowserSession(
 
     private fun configureClients() {
         webView.webViewClient = webViewClient
-        webView.webChromeClient = SwiftfoxChromeClient(tabId, callbackProxy)
+        webView.webChromeClient = chromeClient
 
         webView.setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
             if (!isDestroyed) callbackProxy.onFindMatchesUpdated(tabId, activeMatchOrdinal, numberOfMatches)
@@ -829,6 +872,14 @@ class BrowserSession(
             loadWithOverviewMode = !forceMobileViewport
         }
         applyUserAgentAndClientHints(mode = effectiveMode, customUserAgent = normalizedCustomUa)
+        val wantsWideViewport = !forceMobileViewport &&
+            (effectiveMode == SiteMode.DESKTOP || normalizedCustomUa == LINUX_DESKTOP_UA_PRESET)
+        if (wantsWideViewport && wideViewportHandler == null) {
+            wideViewportHandler = ScriptInjector.registerGlobalWideViewportScript(webView)
+        } else if (!wantsWideViewport && wideViewportHandler != null) {
+            runCatching { wideViewportHandler?.remove() }
+            wideViewportHandler = null
+        }
 
         runCatching {
             val cm = cookieManagerForProfile()
@@ -857,19 +908,31 @@ class BrowserSession(
 
     private fun applyUserAgentAndClientHints(mode: SiteMode, customUserAgent: String?) {
         webView.settings.userAgentString = when {
+            customUserAgent == LINUX_DESKTOP_UA_PRESET -> linuxDesktopUserAgent
             customUserAgent != null -> customUserAgent
             mode == SiteMode.DESKTOP -> desktopUserAgent
             else -> defaultMobileUserAgent
         }
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) return
+        val supportsFormFactors = WebViewFeature.isFeatureSupported(
+            WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS
+        )
         val metadata = when {
-            customUserAgent != null -> defaultUserAgentMetadata
+            customUserAgent == LINUX_DESKTOP_UA_PRESET -> buildLinuxDesktopUserAgentMetadata(
+                rawUa = rawDefaultUserAgent,
+                baseMetadata = defaultUserAgentMetadata,
+                includeDesktopFormFactor = supportsFormFactors
+            )
+            customUserAgent != null -> buildCustomUserAgentMetadata(
+                customUa = customUserAgent,
+                rawUa = rawDefaultUserAgent,
+                baseMetadata = defaultUserAgentMetadata,
+                includeFormFactors = supportsFormFactors
+            )
             mode == SiteMode.DESKTOP -> buildDesktopUserAgentMetadata(
                 rawUa = rawDefaultUserAgent,
                 baseMetadata = defaultUserAgentMetadata,
-                includeDesktopFormFactor = WebViewFeature.isFeatureSupported(
-                    WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS
-                )
+                includeDesktopFormFactor = supportsFormFactors
             )
             else -> buildMobileUserAgentMetadata(
                 rawUa = rawDefaultUserAgent,
@@ -880,6 +943,25 @@ class BrowserSession(
             runCatching {
                 WebSettingsCompat.setUserAgentMetadata(webView.settings, metadata)
             }
+        }
+    }
+
+    @Volatile
+    var isAudioMuted: Boolean = false
+        private set
+
+    fun setAudioMuted(muted: Boolean) {
+        if (isDestroyed) return
+        isAudioMuted = muted
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
+            runCatching { WebViewCompat.setAudioMuted(webView, muted) }
+        }
+    }
+
+    fun restoreProfileCookiesDefault() {
+        if (isDestroyed) return
+        runCatching {
+            cookieManagerForProfile().setAcceptCookie(true)
         }
     }
 
@@ -1132,7 +1214,14 @@ class BrowserSession(
         webView.createPrintDocumentAdapter(title.ifBlank { "Swiftfox Page" })
 
     fun saveState(bundle: Bundle) {
-        if (!isDestroyed) webView.saveState(bundle)
+        if (isDestroyed) return
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.SAVE_STATE)) {
+            runCatching {
+                WebViewCompat.saveState(webView, bundle, MAX_SAVED_STATE_BYTES, true)
+                return
+            }
+        }
+        webView.saveState(bundle)
     }
 
     fun restoreState(bundle: Bundle) {
@@ -1178,6 +1267,10 @@ class BrowserSession(
         touchScrollGateHandler = null
         runCatching { mobileViewportHandler?.remove() }
         mobileViewportHandler = null
+        runCatching { wideViewportHandler?.remove() }
+        wideViewportHandler = null
+        webViewClient.cancelPendingPrompts()
+        chromeClient.clearSuppressedJsDialogs()
         clearDocumentStartScripts()
         clearGlobalPrepaintDarkScript()
         clearSubframeDarkReaderRuntime()
@@ -1210,17 +1303,20 @@ class BrowserSession(
     companion object {
         const val DEFAULT_PROFILE_NAME = Profile.DEFAULT_PROFILE_NAME
         const val PRIVATE_PROFILE_NAME = "swiftfox_private_session"
+        const val LINUX_DESKTOP_UA_PRESET = "preset:linux_desktop"
         private const val NATIVE_CHANNEL_NAME = "SwiftfoxNativeChannel"
         private const val MAX_BLOB_BYTES = 25 * 1024 * 1024
         private const val MAX_BLOB_BASE64_CHARS = 36_000_000
         private const val LARGE_BRIDGE_MESSAGE_CHARS = 65_536
         private const val BLOB_PENDING_TTL_MS = 60_000L
         private const val MAX_CACHED_ORIGINS_PER_TAB = 16
+        private const val MAX_SAVED_STATE_BYTES = 1024 * 1024
         private const val FALLBACK_DESKTOP_CHROME_MAJOR = "136"
         private val CHROME_VERSION_REGEX = Regex("""\bChrome/(\d+)((?:\.\d+)*)""")
         private val WEBVIEW_WV_TOKEN_REGEX = Regex(""";\s*wv\b""", RegexOption.IGNORE_CASE)
         private val WEBVIEW_VERSION_TOKEN_REGEX = Regex("""\bVersion/\d+(?:\.\d+)*\s+""", RegexOption.IGNORE_CASE)
         private val MOBILE_UA_TOKEN_REGEX = Regex("""\bMobile\b""", RegexOption.IGNORE_CASE)
+        private val MOBILE_STANDALONE_TOKEN_REGEX = Regex("""\s*\bMobile\b""", RegexOption.IGNORE_CASE)
         private val secureRandom = SecureRandom()
         private val HEX_CHARS = charArrayOf(
             '0', '1', '2', '3', '4', '5', '6', '7',
@@ -1235,7 +1331,23 @@ class BrowserSession(
             return major to full
         }
 
+        /**
+         * Builds an honest Android Tablet User-Agent for Desktop mode: strips `; wv`, `Version/4.0`,
+         * and the `Mobile` token while preserving the real Android OS and Chromium version.
+         */
         internal fun buildDesktopUserAgent(rawUa: String): String {
+            if (rawUa.isBlank()) {
+                return "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$FALLBACK_DESKTOP_CHROME_MAJOR.0.0.0 Safari/537.36"
+            }
+            return rawUa
+                .replace(WEBVIEW_WV_TOKEN_REGEX, "")
+                .replace(WEBVIEW_VERSION_TOKEN_REGEX, "")
+                .replace(MOBILE_STANDALONE_TOKEN_REGEX, "")
+                .replace(Regex("""\s{2,}"""), " ")
+                .trim()
+        }
+
+        internal fun buildLinuxDesktopUserAgent(rawUa: String): String {
             val major = extractChromiumVersion(rawUa)?.first ?: FALLBACK_DESKTOP_CHROME_MAJOR
             return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Safari/537.36"
         }
@@ -1333,6 +1445,36 @@ class BrowserSession(
                     )
                 )
                 .setFullVersion(fullVer)
+                .setMobile(false)
+            if (baseMetadata == null || baseMetadata.platform.isNullOrBlank()) {
+                builder.setPlatform("Android")
+            }
+            if (includeDesktopFormFactor) {
+                builder.setFormFactors(listOf(UserAgentMetadata.FORM_FACTOR_TABLET))
+            }
+            return builder.build()
+        }
+
+        internal fun buildLinuxDesktopUserAgentMetadata(
+            rawUa: String,
+            baseMetadata: UserAgentMetadata?,
+            includeDesktopFormFactor: Boolean
+        ): UserAgentMetadata {
+            val (majorVer, fullVer) = resolveChromiumVersionPair(rawUa, baseMetadata)
+            val builder = if (baseMetadata != null) {
+                UserAgentMetadata.Builder(baseMetadata)
+            } else {
+                UserAgentMetadata.Builder()
+            }
+            builder
+                .setBrandVersionList(
+                    buildNormalizedBrandVersions(
+                        baseBrands = baseMetadata?.brandVersionList.orEmpty(),
+                        majorVersion = majorVer,
+                        fullVersion = fullVer
+                    )
+                )
+                .setFullVersion(fullVer)
                 .setPlatform("Linux")
                 .setPlatformVersion("")
                 .setArchitecture("x86")
@@ -1342,6 +1484,58 @@ class BrowserSession(
                 .setWow64(false)
             if (includeDesktopFormFactor) {
                 builder.setFormFactors(listOf(UserAgentMetadata.FORM_FACTOR_DESKTOP))
+            }
+            return builder.build()
+        }
+
+        internal fun buildCustomUserAgentMetadata(
+            customUa: String,
+            rawUa: String,
+            baseMetadata: UserAgentMetadata?,
+            includeFormFactors: Boolean
+        ): UserAgentMetadata {
+            val (majorVer, fullVer) = resolveChromiumVersionPair(
+                rawUa = if (extractChromiumVersion(customUa) != null) customUa else rawUa,
+                baseMetadata = baseMetadata
+            )
+            val builder = if (baseMetadata != null) {
+                UserAgentMetadata.Builder(baseMetadata)
+            } else {
+                UserAgentMetadata.Builder()
+            }
+            val lower = customUa.lowercase(Locale.ROOT)
+            val inferredMobile = MOBILE_UA_TOKEN_REGEX.containsMatchIn(customUa) ||
+                lower.contains("iphone") ||
+                (lower.contains("android") && lower.contains("mobile"))
+            val inferredPlatform = when {
+                lower.contains("windows") -> "Windows"
+                lower.contains("iphone") || lower.contains("ipad") -> "iOS"
+                lower.contains("macintosh") || lower.contains("mac os x") -> "macOS"
+                lower.contains("android") -> "Android"
+                lower.contains("linux") || lower.contains("x11") -> "Linux"
+                else -> baseMetadata?.platform?.takeIf { !it.isNullOrBlank() } ?: "Android"
+            }
+            builder
+                .setBrandVersionList(
+                    buildNormalizedBrandVersions(
+                        baseBrands = baseMetadata?.brandVersionList.orEmpty(),
+                        majorVersion = majorVer,
+                        fullVersion = fullVer
+                    )
+                )
+                .setFullVersion(fullVer)
+                .setPlatform(inferredPlatform)
+                .setMobile(inferredMobile)
+            if (inferredPlatform != "Android") {
+                builder.setModel("")
+            }
+            if (includeFormFactors) {
+                builder.setFormFactors(
+                    listOf(
+                        if (inferredMobile) UserAgentMetadata.FORM_FACTOR_MOBILE
+                        else UserAgentMetadata.FORM_FACTOR_DESKTOP
+                    )
+                )
             }
             return builder.build()
         }

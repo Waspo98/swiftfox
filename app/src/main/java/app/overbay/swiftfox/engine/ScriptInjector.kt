@@ -703,12 +703,20 @@ object ScriptInjector {
           }
 
           ensure(false);
+          var vpObs = null;
+          function stopObserver() {
+            if (vpObs) {
+              try { vpObs.disconnect(); } catch (e) {}
+              vpObs = null;
+            }
+          }
           if (typeof MutationObserver === 'function') {
-            var root = document.documentElement || document;
-            if (root) {
-              new MutationObserver(function() {
+            var headTarget = document.head || document.documentElement;
+            if (headTarget) {
+              vpObs = new MutationObserver(function() {
                 ensure(false);
-              }).observe(root, {
+              });
+              vpObs.observe(headTarget, {
                 childList: true,
                 subtree: true,
                 attributes: true,
@@ -721,6 +729,12 @@ object ScriptInjector {
           } else {
             ensure(true);
           }
+          if (document.readyState === 'complete') {
+            stopObserver();
+          } else {
+            window.addEventListener('load', stopObserver, { once: true });
+            setTimeout(stopObserver, 4000);
+          }
         })();
     """.trimIndent()
 
@@ -730,6 +744,123 @@ object ScriptInjector {
         }
         return runCatching {
             WebViewCompat.addDocumentStartJavaScript(webView, buildEnsureMobileViewportScript(), setOf("*"))
+        }.getOrNull()
+    }
+
+    /**
+     * Reports a wide CSS layout viewport (`width=targetWidthPx`, default `1120`) in Desktop mode
+     * so responsive websites switch cleanly to desktop layouts on unfolded/tablet screens without
+     * needing to spoof a Linux desktop OS. Preserves non-conflicting directives like `viewport-fit=cover`.
+     */
+    fun buildEnsureWideViewportScript(targetWidthPx: Int = 1120): String = """
+        (function() {
+          if (window !== window.top) return;
+          if (!location || (location.protocol !== 'http:' && location.protocol !== 'https:')) return;
+          if (window.__sfWideVp) return;
+          window.__sfWideVp = true;
+          var targetWidth = 'width=$targetWidthPx';
+
+          function normalizeMeta(meta) {
+            var raw = meta.getAttribute('content') || '';
+            var parts = raw.split(',');
+            var kept = [];
+            var hasTargetWidth = false;
+            var strippedScale = false;
+            for (var i = 0; i < parts.length; i++) {
+              var item = parts[i].trim();
+              if (!item) continue;
+              var eq = item.indexOf('=');
+              if (eq <= 0) {
+                kept.push(item);
+                continue;
+              }
+              var key = item.slice(0, eq).trim().toLowerCase();
+              var value = item.slice(eq + 1).trim();
+              if (key === 'width') {
+                if (value === '$targetWidthPx') {
+                  hasTargetWidth = true;
+                }
+                continue;
+              }
+              if (key === 'initial-scale' || key === 'minimum-scale' || key === 'maximum-scale' || key === 'user-scalable') {
+                strippedScale = true;
+                continue;
+              }
+              kept.push(item);
+            }
+            if (hasTargetWidth && !strippedScale) return;
+            var next = [targetWidth].concat(kept);
+            var joined = next.join(', ');
+            if (joined !== raw) {
+              meta.setAttribute('content', joined);
+            }
+          }
+
+          function ensure(insertIfMissing) {
+            var metas = document.querySelectorAll('meta[name="viewport" i]');
+            if (metas.length > 0) {
+              for (var i = 0; i < metas.length; i++) {
+                normalizeMeta(metas[i]);
+              }
+              return true;
+            }
+            if (!insertIfMissing) return false;
+            var target = document.head || document.documentElement;
+            if (!target) return false;
+            var el = document.createElement('meta');
+            el.setAttribute('name', 'viewport');
+            el.setAttribute('content', targetWidth);
+            if (target.firstChild) target.insertBefore(el, target.firstChild);
+            else target.appendChild(el);
+            return true;
+          }
+
+          ensure(false);
+          var vpObs = null;
+          function stopObserver() {
+            if (vpObs) {
+              try { vpObs.disconnect(); } catch (e) {}
+              vpObs = null;
+            }
+          }
+          if (typeof MutationObserver === 'function') {
+            var headTarget = document.head || document.documentElement;
+            if (headTarget) {
+              vpObs = new MutationObserver(function() {
+                ensure(false);
+              });
+              vpObs.observe(headTarget, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['content', 'name']
+              });
+            }
+          }
+          if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', function() { ensure(true); }, { once: true });
+          } else {
+            ensure(true);
+          }
+          if (document.readyState === 'complete') {
+            stopObserver();
+          } else {
+            window.addEventListener('load', stopObserver, { once: true });
+            setTimeout(stopObserver, 4000);
+          }
+        })();
+    """.trimIndent()
+
+    fun registerGlobalWideViewportScript(webView: WebView, targetWidthPx: Int = 1120): ScriptHandler? {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            return null
+        }
+        return runCatching {
+            WebViewCompat.addDocumentStartJavaScript(
+                webView,
+                buildEnsureWideViewportScript(targetWidthPx),
+                setOf("*")
+            )
         }.getOrNull()
     }
 

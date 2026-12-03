@@ -111,7 +111,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         browserStateProvider = { _uiState.value },
         bookmarksProvider = { _bookmarks.value },
         historyProvider = { _history.value },
-        syncedRemoteTabsProvider = { _syncedRemoteTabs.value }
+        syncedRemoteTabsProvider = { _syncedRemoteTabs.value },
+        onPreconnectOrigin = { origin -> app.preconnectOrigin(origin) }
     )
     val omniboxState: StateFlow<OmniboxUiState> = omniboxHolder.state
 
@@ -132,6 +133,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     var onRequestAndroidPermissionsBridge: ((List<String>, (Map<String, Boolean>) -> Unit) -> Unit)? = null
     var onShowFullscreenViewBridge: ((View, WebChromeClient.CustomViewCallback) -> Unit)? = null
     var onHideFullscreenViewBridge: (() -> Unit)? = null
+    var onClientCertRequestBridge: ((android.webkit.ClientCertRequest) -> Unit)? = null
     var onSystemDarkThemeProvider: (() -> Boolean)? = null
     var onImportUserscriptFileBridge: (() -> Unit)? = null
     var onImportBookmarksHtmlBridge: (() -> Unit)? = null
@@ -429,6 +431,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val activeId = _uiState.value.activeTabId
         if (activeId != null) {
             touchTabLastAccessed(activeId, persistIfNormal = true)
+            pool.getExisting(activeId)?.restoreProfileCookiesDefault()
         }
         pool.snapshotAllNormalSessions()
     }
@@ -796,6 +799,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun resolveExternalAppPrompt(openNative: Boolean) = resolveExternalAppPromptImpl(openNative)
 
     fun resolveHttpsErrorPrompt(allowHttpForSite: Boolean) = resolveHttpsErrorPromptImpl(allowHttpForSite)
+
+    fun resolveSslErrorPrompt(proceedAnyway: Boolean) = resolveSslErrorPromptImpl(proceedAnyway)
+
+    fun resolveHttpAuthPrompt(username: String?, password: String?) =
+        resolveHttpAuthPromptImpl(username, password)
+
+    fun resolveJsDialogPrompt(confirm: Boolean, inputText: String?, suppressFutureDialogs: Boolean) =
+        resolveJsDialogPromptImpl(confirm, inputText, suppressFutureDialogs)
 
     fun resolvePermissionPrompt(allow: Boolean, rememberForSite: Boolean) = resolvePermissionPromptImpl(allow, rememberForSite)
 

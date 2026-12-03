@@ -7,6 +7,8 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
+import android.webkit.ClientCertRequest
+import android.webkit.HttpAuthHandler
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceError
@@ -72,6 +74,15 @@ interface WebNavigationCallbacks {
         isRedirect: Boolean,
         hasGesture: Boolean
     ): Boolean = false
+    fun onSslErrorPrompt(prompt: SslErrorPrompt) {
+        prompt.handler.cancel()
+    }
+    fun onHttpAuthPrompt(prompt: HttpAuthPrompt) {
+        prompt.handler.cancel()
+    }
+    fun onClientCertRequest(request: ClientCertRequest) {
+        request.ignore()
+    }
 }
 
 class SwiftfoxWebViewClient(
@@ -101,6 +112,27 @@ class SwiftfoxWebViewClient(
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean = size > 16
         }
     )
+    private val approvedSslErrors: MutableSet<Pair<String, Int>> = Collections.synchronizedSet(HashSet())
+
+    @Volatile
+    private var pendingSslHandler: SslErrorHandler? = null
+
+    @Volatile
+    private var pendingHttpAuthHandler: HttpAuthHandler? = null
+
+    fun approveSslErrorForSession(host: String, primaryError: Int) {
+        val norm = OmniboxEngine.normalizeHost(host)
+        if (norm.isNotBlank()) {
+            approvedSslErrors.add(norm to primaryError)
+        }
+    }
+
+    fun cancelPendingPrompts() {
+        pendingSslHandler?.let { runCatching { it.cancel() } }
+        pendingSslHandler = null
+        pendingHttpAuthHandler?.let { runCatching { it.cancel() } }
+        pendingHttpAuthHandler = null
+    }
 
     @Volatile
     var committedMainFrameUrl: String = ""
@@ -441,6 +473,7 @@ class SwiftfoxWebViewClient(
 
     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
         super.onPageStarted(view, url, favicon)
+        cancelPendingPrompts()
         (view as? SwiftfoxWebView)?.apply {
             isMediaCurrentlyPlaying = false
             onPageNavigationStarted()
@@ -547,21 +580,63 @@ class SwiftfoxWebViewClient(
     }
 
     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-        handler.cancel()
         val failedUrl = error.url.orEmpty()
         if (failedUrl.isNotBlank() && failedUrl == lastRequestedMainFrameUrl) {
             lastRequestedMainFrameUrl = committedMainFrameUrl
         }
-        val match = consumeUpgradedOriginal(failedUrl) ?: return
-        val (host, originalHttp) = match
-        callbacks.onHttpsOnlyFailure(
-            HttpsUpgradeErrorPrompt(
+        val match = consumeUpgradedOriginal(failedUrl)
+        if (match != null) {
+            handler.cancel()
+            val (host, originalHttp) = match
+            callbacks.onHttpsOnlyFailure(
+                HttpsUpgradeErrorPrompt(
+                    tabId = tabId,
+                    host = host,
+                    originalHttpUrl = originalHttp,
+                    reason = "Certificate validation failed"
+                )
+            )
+            return
+        }
+        val host = OmniboxEngine.normalizeHost(OmniboxEngine.extractHost(failedUrl))
+        if (host.isNotBlank() && (host to error.primaryError) in approvedSslErrors) {
+            handler.proceed()
+            return
+        }
+        pendingSslHandler?.let { if (it !== handler) runCatching { it.cancel() } }
+        pendingSslHandler = handler
+        callbacks.onSslErrorPrompt(
+            SslErrorPrompt(
                 tabId = tabId,
-                host = host,
-                originalHttpUrl = originalHttp,
-                reason = "Certificate validation failed"
+                host = host.ifBlank { failedUrl },
+                url = failedUrl,
+                primaryError = error.primaryError,
+                reason = describeSslPrimaryError(error.primaryError),
+                handler = handler
             )
         )
+    }
+
+    override fun onReceivedHttpAuthRequest(
+        view: WebView,
+        handler: HttpAuthHandler,
+        host: String,
+        realm: String
+    ) {
+        pendingHttpAuthHandler?.let { if (it !== handler) runCatching { it.cancel() } }
+        pendingHttpAuthHandler = handler
+        callbacks.onHttpAuthPrompt(
+            HttpAuthPrompt(
+                tabId = tabId,
+                host = host,
+                realm = realm,
+                handler = handler
+            )
+        )
+    }
+
+    override fun onReceivedClientCertRequest(view: WebView, request: ClientCertRequest) {
+        callbacks.onClientCertRequest(request)
     }
 
     private fun injectRuntimeHelpers(view: WebView, mediaToken: String) {

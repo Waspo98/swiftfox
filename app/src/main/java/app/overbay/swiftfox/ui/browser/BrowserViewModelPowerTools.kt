@@ -935,6 +935,58 @@ internal fun BrowserViewModel.resolveHttpsErrorPromptImpl(allowHttpForSite: Bool
     }
 }
 
+internal fun BrowserViewModel.resolveSslErrorPromptImpl(proceedAnyway: Boolean) {
+    val prompt = _uiState.value.sslErrorPrompt ?: return
+    _uiState.update { it.copy(sslErrorPrompt = null) }
+    if (proceedAnyway) {
+        pool.getExisting(prompt.tabId)?.webViewClient?.approveSslErrorForSession(prompt.host, prompt.primaryError)
+        runCatching { prompt.handler.proceed() }
+    } else {
+        runCatching { prompt.handler.cancel() }
+        val snapshot = _uiState.value
+        val active = snapshot.activeTab
+        if (active != null && snapshot.canActiveTabGoBack) {
+            goBack()
+        } else if (active != null) {
+            navigateActiveTab(OmniboxEngine.NEW_TAB_URL)
+        }
+    }
+}
+
+internal fun BrowserViewModel.resolveHttpAuthPromptImpl(username: String?, password: String?) {
+    val prompt = _uiState.value.httpAuthPrompt ?: return
+    _uiState.update { it.copy(httpAuthPrompt = null) }
+    if (username != null && password != null) {
+        runCatching { prompt.handler.proceed(username, password) }
+    } else {
+        runCatching { prompt.handler.cancel() }
+    }
+}
+
+internal fun BrowserViewModel.resolveJsDialogPromptImpl(
+    confirm: Boolean,
+    inputText: String?,
+    suppressFutureDialogs: Boolean
+) {
+    val prompt = _uiState.value.jsDialogPrompt ?: return
+    _uiState.update { it.copy(jsDialogPrompt = null) }
+    if (suppressFutureDialogs && prompt.origin.isNotBlank()) {
+        pool.getExisting(prompt.tabId)?.chromeClient?.suppressJsDialogsForOrigin(prompt.origin)
+    }
+    if (confirm) {
+        if (prompt.promptResult != null) {
+            runCatching { prompt.promptResult.confirm(inputText.orEmpty()) }
+        } else {
+            runCatching { prompt.result?.confirm() }
+        }
+    } else {
+        runCatching {
+            prompt.promptResult?.cancel()
+            prompt.result?.cancel()
+        }
+    }
+}
+
 internal fun BrowserViewModel.resolvePermissionPromptImpl(allow: Boolean, rememberForSite: Boolean) {
     val prompt = _uiState.value.permissionPrompt ?: return
     _uiState.update { it.copy(permissionPrompt = null) }

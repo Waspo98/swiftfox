@@ -3,8 +3,13 @@ package app.overbay.swiftfox
 import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
+import android.os.Handler
 import android.os.Looper
 import android.webkit.WebView
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import androidx.webkit.WebViewStartUpConfig
 import app.overbay.swiftfox.data.db.SwiftfoxDatabase
 import app.overbay.swiftfox.data.prefs.PreferencesRepository
 import app.overbay.swiftfox.data.prefs.WebDarkModePreference
@@ -43,11 +48,16 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import mozilla.components.service.fxa.sync.SyncReason
 import okhttp3.OkHttpClient
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class SwiftfoxApp : Application() {
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val webViewStartupExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "swiftfox-wv-startup").apply { isDaemon = true }
+    }
 
     val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -216,19 +226,46 @@ class SwiftfoxApp : Application() {
             adblockEngine.tryLoadWarmCacheFast()
         }
 
-        // Defer WebView/ProfileStore initialization and download receiver registration until
-        // Main Looper is idle after first frame so cold launch stays completely unblocked.
-        Looper.getMainLooper().queue.addIdleHandler {
+        // Register download receiver and reconcile active downloads immediately off WebView startup.
+        downloadCoordinator.registerCompletionReceiver(appScope)
+        appScope.launch {
+            downloadCoordinator.reconcileActiveSystemDownloads()
+        }
+
+        val finishWebViewStartupOnMain = {
             if (BuildConfig.DEBUG) {
                 runCatching { WebView.setWebContentsDebuggingEnabled(true) }
             }
             serviceWorkerAdblockHelper.installIfSupported()
-            downloadCoordinator.registerCompletionReceiver(appScope)
             tabSessionPool.clearPrivateProfileData()
-            appScope.launch {
-                downloadCoordinator.reconcileActiveSystemDownloads()
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.WARM_UP_RENDERER_PROCESS)
+            ) {
+                runCatching {
+                    ProfileStore.getInstance()
+                        .getProfile(app.overbay.swiftfox.engine.BrowserSession.DEFAULT_PROFILE_NAME)
+                        ?.warmUpRendererProcess()
+                }
             }
-            false
+        }
+
+        // Offload heavy WebView native initialization to background executor via startUpWebView
+        // when supported, falling back to Main Looper IdleHandler on older WebViews.
+        val startedAsync = runCatching {
+            val cfg = WebViewStartUpConfig.Builder(webViewStartupExecutor)
+                .setShouldRunUiThreadStartUpTasks(true)
+                .build()
+            WebViewCompat.startUpWebView(this, cfg, WebViewCompat.WebViewStartUpCallback {
+                mainHandler.post(finishWebViewStartupOnMain)
+            })
+            true
+        }.getOrDefault(false)
+
+        if (!startedAsync) {
+            Looper.getMainLooper().queue.addIdleHandler {
+                finishWebViewStartupOnMain()
+                false
+            }
         }
 
         appScope.launch {
@@ -301,6 +338,26 @@ class SwiftfoxApp : Application() {
             clearGlobalReaderImageCache()
             if (action.evictAllCaches) {
                 darkReaderInjector.trimMemory()
+            }
+        }
+    }
+
+    /**
+     * Speculatively preconnects to a high-confidence HTTPS origin on the Main thread
+     * for non-private browsing when supported by the system WebView.
+     */
+    fun preconnectOrigin(origin: String) {
+        if (!origin.startsWith("https://", ignoreCase = true)) return
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.PRECONNECT)
+        ) {
+            return
+        }
+        mainHandler.post {
+            runCatching {
+                ProfileStore.getInstance()
+                    .getProfile(app.overbay.swiftfox.engine.BrowserSession.DEFAULT_PROFILE_NAME)
+                    ?.preconnect(origin)
             }
         }
     }

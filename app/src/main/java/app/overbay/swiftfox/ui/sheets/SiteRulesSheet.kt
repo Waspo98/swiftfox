@@ -54,14 +54,15 @@ import androidx.compose.ui.unit.dp
 import app.overbay.swiftfox.data.db.SiteOverrideEntity
 import app.overbay.swiftfox.data.db.ZappedRuleEntity
 import app.overbay.swiftfox.data.prefs.SiteMode
+import app.overbay.swiftfox.engine.BrowserSession
 import app.overbay.swiftfox.ui.components.SwiftfoxSegmentedControl
 import app.overbay.swiftfox.ui.components.SwiftfoxSelectablePill
 
 private enum class UserAgentPreset(val label: String, val uaString: String?) {
     DEFAULT("Default", null),
-    CHROME_DESKTOP(
-        "Chrome Desktop",
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+    LINUX_DESKTOP_SPOOF(
+        "Force Desktop (Spoof Linux)",
+        BrowserSession.LINUX_DESKTOP_UA_PRESET
     ),
     FIREFOX_ANDROID(
         "Firefox Android",
@@ -107,14 +108,18 @@ fun SiteRulesSheet(
     val savedUa = override?.customUserAgent?.takeIf { it.isNotBlank() }
     val matchedPreset = when (savedUa) {
         null -> UserAgentPreset.DEFAULT
-        UserAgentPreset.CHROME_DESKTOP.uaString -> UserAgentPreset.CHROME_DESKTOP
+        UserAgentPreset.LINUX_DESKTOP_SPOOF.uaString -> UserAgentPreset.LINUX_DESKTOP_SPOOF
         UserAgentPreset.FIREFOX_ANDROID.uaString -> UserAgentPreset.FIREFOX_ANDROID
         UserAgentPreset.SAFARI_IOS.uaString -> UserAgentPreset.SAFARI_IOS
         else -> UserAgentPreset.CUSTOM
     }
 
     var selectedUaPreset by remember(host, savedUa) { mutableStateOf(matchedPreset) }
-    var customUaDraft by remember(host, savedUa) { mutableStateOf(savedUa.orEmpty()) }
+    var customUaDraft by remember(host, savedUa) {
+        mutableStateOf(
+            if (matchedPreset == UserAgentPreset.CUSTOM) savedUa.orEmpty() else ""
+        )
+    }
 
     LaunchedEffect(snackbarId, snackbarMessage) {
         if (snackbarMessage == null) {
@@ -306,9 +311,13 @@ fun SiteRulesSheet(
                                             customUaDraft = ""
                                             onSetCustomUserAgent(null)
                                         }
-                                        UserAgentPreset.CUSTOM -> Unit
+                                        UserAgentPreset.CUSTOM -> {
+                                            if (customUaDraft == BrowserSession.LINUX_DESKTOP_UA_PRESET) {
+                                                customUaDraft = ""
+                                            }
+                                        }
                                         else -> {
-                                            customUaDraft = preset.uaString.orEmpty()
+                                            customUaDraft = if (preset == UserAgentPreset.LINUX_DESKTOP_SPOOF) "" else preset.uaString.orEmpty()
                                             onSetCustomUserAgent(preset.uaString)
                                         }
                                     }

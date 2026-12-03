@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Message
 import android.view.View
 import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -36,6 +38,10 @@ interface WebChromeCallbacks {
     fun onPermissionRequestCanceled(tabId: String, webRequest: PermissionRequest?, isGeolocation: Boolean)
     fun onOpenNewWindow(parentTabId: String, resultMsg: Message?): Boolean
     fun onCloseWindow(tabId: String)
+    fun onJsDialogPrompt(prompt: JsDialogPrompt) {
+        prompt.result?.cancel()
+        prompt.promptResult?.cancel()
+    }
 }
 
 class SwiftfoxChromeClient(
@@ -44,6 +50,20 @@ class SwiftfoxChromeClient(
 ) : WebChromeClient() {
 
     private var lastReportedProgress: Int = -1
+    private val popupTimestampsMs = ArrayDeque<Long>(4)
+    private val suppressedJsDialogOrigins = HashSet<String>()
+
+    fun suppressJsDialogsForOrigin(origin: String) {
+        if (origin.isNotBlank()) {
+            suppressedJsDialogOrigins.add(origin)
+        }
+    }
+
+    fun clearSuppressedJsDialogs() {
+        suppressedJsDialogOrigins.clear()
+    }
+
+    override fun getDefaultVideoPoster(): Bitmap = DEFAULT_VIDEO_POSTER
 
     override fun onProgressChanged(view: WebView?, newProgress: Int) {
         if (newProgress == lastReportedProgress && newProgress in 1..99) return
@@ -87,6 +107,15 @@ class SwiftfoxChromeClient(
         }
         if (fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        if (fileChooserParams.isCaptureEnabled) {
+            intent.putExtra(EXTRA_CAPTURE_ENABLED, true)
+            val acceptTypes = fileChooserParams.acceptTypes?.joinToString(",").orEmpty().lowercase()
+            if (acceptTypes.contains("video/")) {
+                intent.putExtra(EXTRA_CAPTURE_MEDIA_TYPE, "video")
+            } else if (acceptTypes.contains("image/") || acceptTypes.isBlank()) {
+                intent.putExtra(EXTRA_CAPTURE_MEDIA_TYPE, "image")
+            }
         }
         return callbacks.onShowFileChooser(filePathCallback, intent)
     }
@@ -140,11 +169,88 @@ class SwiftfoxChromeClient(
         isUserGesture: Boolean,
         resultMsg: Message?
     ): Boolean {
-        if (!isUserGesture && !isDialog) return false
+        if (!isUserGesture) return false
+        val now = System.currentTimeMillis()
+        while (popupTimestampsMs.isNotEmpty() && now - popupTimestampsMs.first() > POPUP_BURST_WINDOW_MS) {
+            popupTimestampsMs.removeFirst()
+        }
+        if (popupTimestampsMs.size >= MAX_POPUPS_PER_WINDOW) {
+            return false
+        }
+        popupTimestampsMs.addLast(now)
         return callbacks.onOpenNewWindow(tabId, resultMsg)
     }
 
     override fun onCloseWindow(window: WebView?) {
         callbacks.onCloseWindow(tabId)
+    }
+
+    override fun onJsAlert(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        result: JsResult?
+    ): Boolean = handleJsDialog(url, JsDialogKind.ALERT, message.orEmpty(), "", result, null)
+
+    override fun onJsConfirm(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        result: JsResult?
+    ): Boolean = handleJsDialog(url, JsDialogKind.CONFIRM, message.orEmpty(), "", result, null)
+
+    override fun onJsPrompt(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        defaultValue: String?,
+        result: JsPromptResult?
+    ): Boolean = handleJsDialog(url, JsDialogKind.PROMPT, message.orEmpty(), defaultValue.orEmpty(), null, result)
+
+    override fun onJsBeforeUnload(
+        view: WebView?,
+        url: String?,
+        message: String?,
+        result: JsResult?
+    ): Boolean = handleJsDialog(url, JsDialogKind.BEFORE_UNLOAD, message.orEmpty(), "", result, null)
+
+    private fun handleJsDialog(
+        url: String?,
+        kind: JsDialogKind,
+        message: String,
+        defaultValue: String,
+        result: JsResult?,
+        promptResult: JsPromptResult?
+    ): Boolean {
+        val origin = ScriptInjector.extractOrigin(url.orEmpty()).orEmpty()
+        if (origin.isNotBlank() && origin in suppressedJsDialogOrigins) {
+            result?.cancel()
+            promptResult?.cancel()
+            return true
+        }
+        val host = OmniboxEngine.extractHost(url.orEmpty()).ifBlank { origin }
+        callbacks.onJsDialogPrompt(
+            JsDialogPrompt(
+                tabId = tabId,
+                origin = origin,
+                host = host,
+                kind = kind,
+                message = message,
+                defaultValue = defaultValue,
+                result = result,
+                promptResult = promptResult
+            )
+        )
+        return true
+    }
+
+    companion object {
+        const val EXTRA_CAPTURE_ENABLED = "app.overbay.swiftfox.extra.CAPTURE_ENABLED"
+        const val EXTRA_CAPTURE_MEDIA_TYPE = "app.overbay.swiftfox.extra.CAPTURE_MEDIA_TYPE"
+        private const val POPUP_BURST_WINDOW_MS = 2_000L
+        private const val MAX_POPUPS_PER_WINDOW = 2
+        private val DEFAULT_VIDEO_POSTER: Bitmap by lazy {
+            Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        }
     }
 }

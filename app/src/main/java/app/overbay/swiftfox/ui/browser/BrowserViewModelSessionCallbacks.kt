@@ -15,11 +15,14 @@ import app.overbay.swiftfox.data.prefs.ExternalAppLinkPolicy
 import app.overbay.swiftfox.engine.BackgroundMediaService
 import app.overbay.swiftfox.engine.ContextMenuHit
 import app.overbay.swiftfox.engine.ExternalAppPrompt
+import app.overbay.swiftfox.engine.HttpAuthPrompt
 import app.overbay.swiftfox.engine.HttpsUpgradeErrorPrompt
+import app.overbay.swiftfox.engine.JsDialogPrompt
 import app.overbay.swiftfox.engine.NetworkErrorDiagnostics
 import app.overbay.swiftfox.engine.ScriptInjector
 import app.overbay.swiftfox.engine.SessionHostCallbacks
 import app.overbay.swiftfox.engine.SitePermissionPrompt
+import app.overbay.swiftfox.engine.SslErrorPrompt
 import app.overbay.swiftfox.features.darkreader.DarkReaderConfig
 import app.overbay.swiftfox.features.icons.FaviconRepository
 import app.overbay.swiftfox.features.omnibox.OmniboxEngine
@@ -162,8 +165,24 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
             )
         }
         _uiState.update { s ->
-            if (tabId in s.pwaCandidatesByTab) {
-                s.copy(pwaCandidatesByTab = s.pwaCandidatesByTab - tabId)
+            val clearSsl = s.sslErrorPrompt?.tabId == tabId
+            val clearAuth = s.httpAuthPrompt?.tabId == tabId
+            val clearJs = s.jsDialogPrompt?.tabId == tabId
+            if (clearJs) {
+                s.jsDialogPrompt?.let {
+                    runCatching {
+                        it.promptResult?.cancel()
+                        it.result?.cancel()
+                    }
+                }
+            }
+            if (tabId in s.pwaCandidatesByTab || clearSsl || clearAuth || clearJs) {
+                s.copy(
+                    pwaCandidatesByTab = s.pwaCandidatesByTab - tabId,
+                    sslErrorPrompt = if (clearSsl) null else s.sslErrorPrompt,
+                    httpAuthPrompt = if (clearAuth) null else s.httpAuthPrompt,
+                    jsDialogPrompt = if (clearJs) null else s.jsDialogPrompt
+                )
             } else {
                 s
             }
@@ -600,6 +619,54 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
         _uiState.update { it.copy(httpsErrorPrompt = prompt) }
     }
 
+    override fun onSslErrorPrompt(prompt: SslErrorPrompt) {
+        if (_uiState.value.activeTabId != prompt.tabId) {
+            runCatching { prompt.handler.cancel() }
+            return
+        }
+        _uiState.value.sslErrorPrompt?.let { prev ->
+            if (prev.handler !== prompt.handler) runCatching { prev.handler.cancel() }
+        }
+        _uiState.update { it.copy(sslErrorPrompt = prompt) }
+    }
+
+    override fun onHttpAuthPrompt(prompt: HttpAuthPrompt) {
+        if (_uiState.value.activeTabId != prompt.tabId) {
+            runCatching { prompt.handler.cancel() }
+            return
+        }
+        _uiState.value.httpAuthPrompt?.let { prev ->
+            if (prev.handler !== prompt.handler) runCatching { prev.handler.cancel() }
+        }
+        _uiState.update { it.copy(httpAuthPrompt = prompt) }
+    }
+
+    override fun onClientCertRequest(request: android.webkit.ClientCertRequest) {
+        val bridge = onClientCertRequestBridge
+        if (bridge != null) {
+            bridge(request)
+        } else {
+            request.ignore()
+        }
+    }
+
+    override fun onJsDialogPrompt(prompt: JsDialogPrompt) {
+        if (_uiState.value.activeTabId != prompt.tabId) {
+            runCatching {
+                prompt.promptResult?.cancel()
+                prompt.result?.cancel()
+            }
+            return
+        }
+        _uiState.value.jsDialogPrompt?.let { prev ->
+            runCatching {
+                prev.promptResult?.cancel()
+                prev.result?.cancel()
+            }
+        }
+        _uiState.update { it.copy(jsDialogPrompt = prompt) }
+    }
+
     override fun onMainFrameLoadError(
         tabId: String,
         url: String,
@@ -687,7 +754,10 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                     isFullscreenVideo = if (wasActive) false else state.isFullscreenVideo,
                     permissionPrompt = if (state.permissionPrompt?.tabId == tabId || wasActive) null else state.permissionPrompt,
                     externalAppPrompt = if (state.externalAppPrompt?.tabId == tabId || wasActive) null else state.externalAppPrompt,
-                    httpsErrorPrompt = if (state.httpsErrorPrompt?.tabId == tabId || wasActive) null else state.httpsErrorPrompt
+                    httpsErrorPrompt = if (state.httpsErrorPrompt?.tabId == tabId || wasActive) null else state.httpsErrorPrompt,
+                    sslErrorPrompt = if (state.sslErrorPrompt?.tabId == tabId || wasActive) null else state.sslErrorPrompt,
+                    httpAuthPrompt = if (state.httpAuthPrompt?.tabId == tabId || wasActive) null else state.httpAuthPrompt,
+                    jsDialogPrompt = if (state.jsDialogPrompt?.tabId == tabId || wasActive) null else state.jsDialogPrompt
                 )
             }
             if (activeMediaTabId == tabId) {

@@ -12,8 +12,11 @@ import app.overbay.swiftfox.data.prefs.BrowserSettings
 import app.overbay.swiftfox.data.prefs.SiteMode
 import app.overbay.swiftfox.engine.ContextMenuHit
 import app.overbay.swiftfox.engine.ExternalAppPrompt
+import app.overbay.swiftfox.engine.HttpAuthPrompt
 import app.overbay.swiftfox.engine.HttpsUpgradeErrorPrompt
+import app.overbay.swiftfox.engine.JsDialogPrompt
 import app.overbay.swiftfox.engine.SitePermissionPrompt
+import app.overbay.swiftfox.engine.SslErrorPrompt
 import app.overbay.swiftfox.features.adblock.AdblockEngineStatus
 import app.overbay.swiftfox.features.foldable.FoldableWindowState
 import app.overbay.swiftfox.features.omnibox.OmniboxEngine
@@ -147,6 +150,9 @@ data class BrowserUiState(
     val contextMenuHit: ContextMenuHit? = null,
     val externalAppPrompt: ExternalAppPrompt? = null,
     val httpsErrorPrompt: HttpsUpgradeErrorPrompt? = null,
+    val sslErrorPrompt: SslErrorPrompt? = null,
+    val httpAuthPrompt: HttpAuthPrompt? = null,
+    val jsDialogPrompt: JsDialogPrompt? = null,
     val permissionPrompt: SitePermissionPrompt? = null,
     val isInPictureInPicture: Boolean = false,
     val isFullscreenVideo: Boolean = false,

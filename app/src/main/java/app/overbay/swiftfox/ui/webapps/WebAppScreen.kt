@@ -106,8 +106,11 @@ import app.overbay.swiftfox.ui.browser.PullToRefreshVisualState
 import app.overbay.swiftfox.ui.browser.WebViewContainer
 import app.overbay.swiftfox.ui.components.ContextMenuBottomSheet
 import app.overbay.swiftfox.ui.components.ExternalAppDialog
+import app.overbay.swiftfox.ui.components.HttpBasicAuthDialog
 import app.overbay.swiftfox.ui.components.HttpsFallbackDialog
 import app.overbay.swiftfox.ui.components.SitePermissionDialog
+import app.overbay.swiftfox.ui.components.SslCertificateErrorDialog
+import app.overbay.swiftfox.ui.components.WebJsDialog
 import app.overbay.swiftfox.ui.icons.automirrored.OpenInNew
 import app.overbay.swiftfox.ui.icons.rounded.AutoFixHigh
 import app.overbay.swiftfox.ui.icons.rounded.BrightnessAuto
@@ -581,6 +584,28 @@ internal fun WebAppScreen(
                 onCancel = { viewModel.resolveHttpsErrorPrompt(allowHttpForSite = false) }
             )
         }
+
+        SslCertificateErrorDialog(
+            prompt = state.sslErrorPrompt,
+            onGoBack = { viewModel.resolveSslErrorPrompt(proceedAnyway = false) },
+            onProceedAnyway = { viewModel.resolveSslErrorPrompt(proceedAnyway = true) }
+        )
+
+        HttpBasicAuthDialog(
+            prompt = state.httpAuthPrompt,
+            onCancel = { viewModel.resolveHttpAuthPrompt(username = null, password = null) },
+            onSubmit = { user, pass -> viewModel.resolveHttpAuthPrompt(user, pass) }
+        )
+
+        WebJsDialog(
+            prompt = state.jsDialogPrompt,
+            onConfirm = { input, suppress ->
+                viewModel.resolveJsDialogPrompt(confirm = true, inputText = input, suppressFutureDialogs = suppress)
+            },
+            onCancel = { suppress ->
+                viewModel.resolveJsDialogPrompt(confirm = false, inputText = null, suppressFutureDialogs = suppress)
+            }
+        )
 
         state.permissionPrompt?.let { prompt ->
             SitePermissionDialog(

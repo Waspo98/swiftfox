@@ -630,6 +630,8 @@ class FaviconRepository(
             size > MAX_DISCOVERED_DOM_ICON_KEYS
     }
 
+    private val inFlightDomIconKeys = ConcurrentHashMap.newKeySet<String>()
+
     fun recordDiscoveredDomIconUrls(
         pageUrl: String,
         iconUrls: List<String>,
@@ -647,16 +649,24 @@ class FaviconRepository(
         synchronized(discoveredDomIconUrls) {
             discoveredDomIconUrls[scope.primaryKey] = sanitized
         }
-        if (getCachedFaviconForScope(scope) == null) {
+        if (getCachedFaviconForScope(scope) == null && inFlightDomIconKeys.add(scope.primaryKey)) {
             repoScope.launch(Dispatchers.IO) {
-                if (getCachedFaviconForScope(scope) != null) return@launch
-                if (readDiskFavicon(scope.primaryKey) != null) return@launch
-                for (iconUrl in sanitized) {
-                    val bmp = downloadAndDecodeBitmap(iconUrl)
-                    if (bmp != null) {
-                        putHostBitmap(scope.primaryKey, bmp, writeDisk = true)
-                        break
+                try {
+                    if (getCachedFaviconForScope(scope) != null) return@launch
+                    val diskBmp = readDiskFavicon(scope.primaryKey)
+                    if (diskBmp != null) {
+                        putHostBitmap(scope.primaryKey, diskBmp, writeDisk = false)
+                        return@launch
                     }
+                    for (iconUrl in sanitized) {
+                        val bmp = downloadAndDecodeBitmap(iconUrl)
+                        if (bmp != null) {
+                            putHostBitmap(scope.primaryKey, bmp, writeDisk = true)
+                            break
+                        }
+                    }
+                } finally {
+                    inFlightDomIconKeys.remove(scope.primaryKey)
                 }
             }
         }
@@ -1467,7 +1477,21 @@ class FaviconRepository(
             val svg = bytes.inputStream().use { SVG.getFromInputStream(it) }
             val docW = svg.documentWidth
             val docH = svg.documentHeight
-            val ratio = if (docW > 0f && docH > 0f) docW / docH else 1f
+            if (svg.documentViewBox == null && docW > 0f && docH > 0f) {
+                svg.setDocumentViewBox(0f, 0f, docW, docH)
+            }
+            val viewBox = svg.documentViewBox
+            val intrinsicW = when {
+                docW > 0f -> docW
+                viewBox != null && viewBox.width() > 0f -> viewBox.width()
+                else -> 0f
+            }
+            val intrinsicH = when {
+                docH > 0f -> docH
+                viewBox != null && viewBox.height() > 0f -> viewBox.height()
+                else -> 0f
+            }
+            val ratio = if (intrinsicW > 0f && intrinsicH > 0f) intrinsicW / intrinsicH else 1f
             val targetW: Int
             val targetH: Int
             if (ratio >= 1f) {

@@ -1,10 +1,14 @@
 package app.overbay.swiftfox.features.userscripts
 
 import android.content.Context
+import android.webkit.CookieManager
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewFeature
 import app.overbay.swiftfox.data.db.UserscriptDao
 import app.overbay.swiftfox.data.db.UserscriptEntity
 import app.overbay.swiftfox.data.db.UserscriptStorageDao
 import app.overbay.swiftfox.data.db.UserscriptStorageEntity
+import app.overbay.swiftfox.engine.BrowserSession
 import app.overbay.swiftfox.features.omnibox.OmniboxEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -356,6 +360,7 @@ class UserscriptBridge internal constructor(
         tabId: String = "",
         runtimeKey: String = DEFAULT_RUNTIME_KEY,
         isPrivate: Boolean = false,
+        profileName: String = BrowserSession.DEFAULT_PROFILE_NAME,
         onJsCallback: (String) -> Unit
     ) {
         if (scriptId.isBlank() || reqId.isBlank()) return
@@ -581,7 +586,15 @@ class UserscriptBridge internal constructor(
                     if (!anonymous && !isPrivate && !hasCookieHeader) {
                         val cookieStr = withContext(mainDispatcher) {
                             runCatching {
-                                android.webkit.CookieManager.getInstance().getCookie(currentUrl.toString())
+                                val cookieManager = if (
+                                    profileName != BrowserSession.DEFAULT_PROFILE_NAME &&
+                                    WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+                                ) {
+                                    ProfileStore.getInstance().getProfile(profileName)?.cookieManager
+                                } else {
+                                    CookieManager.getInstance()
+                                }
+                                cookieManager?.getCookie(currentUrl.toString())
                             }.getOrNull()
                         }
                         if (!cookieStr.isNullOrBlank()) {

@@ -286,7 +286,20 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
                 ScriptInjector.extractOrigin(url)?.let { origin -> s.rotateTokensForOrigin(origin) }
             }
             if (tabId == POPUP_TAB_ID) {
-                _uiState.update { it.copy(popupUrl = url) }
+                _uiState.update {
+                    if (it.jsDialogPrompt?.tabId == tabId) {
+                        runCatching {
+                            it.jsDialogPrompt.promptResult?.cancel()
+                            it.jsDialogPrompt.result?.cancel()
+                        }
+                    }
+                    it.copy(
+                        popupUrl = url,
+                        sslErrorPrompt = if (it.sslErrorPrompt?.tabId == tabId) null else it.sslErrorPrompt,
+                        httpAuthPrompt = if (it.httpAuthPrompt?.tabId == tabId) null else it.httpAuthPrompt,
+                        jsDialogPrompt = if (it.jsDialogPrompt?.tabId == tabId) null else it.jsDialogPrompt
+                    )
+                }
                 return
             }
             app.userscriptBridge.cancelCallsForTab(tabId)
@@ -311,6 +324,12 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
             if (pendingPerm != null && pendingPerm.tabId == tabId) {
                 denyPromptSilently(pendingPerm)
             }
+            if (current.jsDialogPrompt?.tabId == tabId) {
+                runCatching {
+                    current.jsDialogPrompt.promptResult?.cancel()
+                    current.jsDialogPrompt.result?.cancel()
+                }
+            }
             _uiState.update {
                 it.copy(
                     currentUrl = url,
@@ -330,6 +349,9 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
                     isPlayingVideo = if (isSameUrl) it.isPlayingVideo else false,
                     externalAppPrompt = if (it.externalAppPrompt?.tabId == tabId) null else it.externalAppPrompt,
                     httpsErrorPrompt = if (it.httpsErrorPrompt?.tabId == tabId) null else it.httpsErrorPrompt,
+                    sslErrorPrompt = if (it.sslErrorPrompt?.tabId == tabId) null else it.sslErrorPrompt,
+                    httpAuthPrompt = if (it.httpAuthPrompt?.tabId == tabId) null else it.httpAuthPrompt,
+                    jsDialogPrompt = if (it.jsDialogPrompt?.tabId == tabId) null else it.jsDialogPrompt,
                     permissionPrompt = if (it.permissionPrompt?.tabId == tabId) null else it.permissionPrompt
                 )
             }
@@ -1032,20 +1054,25 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
             pageUrl: String,
             scriptId: String,
             reqId: String,
-            requestJson: String
+            requestJson: String,
+            isProactiveRuntime: Boolean
         ) {
             val session = sessionForId(tabId) ?: return
             if (session.isDestroyed) return
             val originAtRequest = ScriptInjector.extractOrigin(pageUrl)
             val tokens = session.tokens
+            val targetToken = if (isProactiveRuntime) session.proactiveGmToken else tokens.gmToken
+            val targetRuntimeKey = if (isProactiveRuntime) session.proactiveGmKey else tokens.gmKey
             app.userscriptBridge.handleXmlHttpRequest(
                 scriptId = scriptId,
                 reqId = reqId,
                 requestJson = requestJson,
                 pageUrl = pageUrl,
-                bridgeToken = tokens.gmToken,
+                bridgeToken = targetToken,
                 tabId = tabId,
-                runtimeKey = tokens.gmKey
+                runtimeKey = targetRuntimeKey,
+                isPrivate = session.isPrivate,
+                profileName = session.profileName
             ) { callbackJs ->
                 val live = sessionForId(tabId) ?: return@handleXmlHttpRequest
                 if (live.isDestroyed) return@handleXmlHttpRequest

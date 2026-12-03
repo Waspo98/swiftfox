@@ -2,7 +2,6 @@ package app.overbay.swiftfox.ui.reader
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.net.Uri
 import android.util.LruCache
 import android.webkit.CookieManager
@@ -10,7 +9,6 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewFeature
 import app.overbay.swiftfox.engine.BrowserSession
 import app.overbay.swiftfox.features.icons.FaviconRepository
-import com.caverock.androidsvg.SVG
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -281,6 +279,7 @@ private object ReaderImageCache {
         siteAdblockDisabled: Boolean,
         adblockEngine: AdblockEngine?,
         isHostHttpsBypassed: (String) -> Boolean,
+        profileName: String = if (isPrivate) BrowserSession.PRIVATE_PROFILE_NAME else BrowserSession.DEFAULT_PROFILE_NAME,
         privateCache: LruCache<String, ImageBitmap>? = null
     ): ImageBitmap? = withContext(Dispatchers.IO) {
         val initialTarget = resolveTargetUrl(url, httpsOnlyMode, isHostHttpsBypassed) ?: return@withContext null
@@ -317,15 +316,15 @@ private object ReaderImageCache {
                     return@withContext null
                 }
 
-                val profileName = if (isPrivate) {
+                val resolvedProfile = if (isPrivate) {
                     BrowserSession.PRIVATE_PROFILE_NAME
                 } else {
-                    BrowserSession.DEFAULT_PROFILE_NAME
+                    profileName.ifBlank { BrowserSession.DEFAULT_PROFILE_NAME }
                 }
                 val hopCookies = runCatching {
                     withContext(Dispatchers.Main) {
                         val mgr = if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                            ProfileStore.getInstance().getProfile(profileName)?.cookieManager
+                            ProfileStore.getInstance().getProfile(resolvedProfile)?.cookieManager
                         } else {
                             CookieManager.getInstance()
                         }
@@ -436,6 +435,7 @@ fun ReaderModeOverlay(
     onLineHeightChange: (Float) -> Unit,
     pageUrl: String = article.url,
     isPrivate: Boolean = false,
+    profileName: String = if (isPrivate) BrowserSession.PRIVATE_PROFILE_NAME else BrowserSession.DEFAULT_PROFILE_NAME,
     siteAdblockDisabled: Boolean = false,
     isHostHttpsBypassed: (String) -> Boolean = { false }
 ) {
@@ -502,11 +502,12 @@ fun ReaderModeOverlay(
     val privateSessionCache = remember(article.url, isPrivate) {
         if (isPrivate) createByteSizedReaderImageCache(8 * 1024) else null
     }
-    val imageEnv = remember(httpClient, adblockEngine, privateSessionCache, stableIsHostHttpsBypassed) {
+    val imageEnv = remember(httpClient, adblockEngine, privateSessionCache, stableIsHostHttpsBypassed, profileName) {
         ReaderImageEnv(
             httpClient = httpClient,
             adblockEngine = adblockEngine,
             isHostHttpsBypassed = stableIsHostHttpsBypassed,
+            profileName = profileName,
             privateImageCache = privateSessionCache
         )
     }
@@ -711,6 +712,7 @@ private class ReaderImageEnv(
     val httpClient: OkHttpClient,
     val adblockEngine: AdblockEngine?,
     val isHostHttpsBypassed: (String) -> Boolean,
+    val profileName: String,
     val privateImageCache: LruCache<String, ImageBitmap>?
 )
 
@@ -994,6 +996,7 @@ private fun ReaderImageBlock(
             siteAdblockDisabled = siteAdblockDisabled,
             adblockEngine = imageEnv.adblockEngine,
             isHostHttpsBypassed = imageEnv.isHostHttpsBypassed,
+            profileName = imageEnv.profileName,
             privateCache = imageEnv.privateImageCache
         )
         loadFinished = true

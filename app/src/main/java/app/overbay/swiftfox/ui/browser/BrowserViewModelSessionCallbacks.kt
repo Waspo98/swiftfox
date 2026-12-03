@@ -287,13 +287,18 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                 if (liveUrl.isNotBlank() && liveUrl != url) {
                     return@withContext
                 }
+                val skipRedundantDocStartUserscripts = !tabIsPrivate && session.hasProactiveDocumentStartUserscripts
                 session.updateDocumentStartScripts(
                     origin = expectedOrigin,
                     cosmeticCss = payload.cosmetic.css,
                     cosmeticScriptletJs = payload.cosmetic.injectedScript,
                     zappedCss = payload.zappedCss,
-                    gmShimInitJs = payload.gmShimInitJs,
-                    documentStartUserscriptSnippets = payload.docStartSnippets
+                    gmShimInitJs = if (skipRedundantDocStartUserscripts) "" else payload.gmShimInitJs,
+                    documentStartUserscriptSnippets = if (skipRedundantDocStartUserscripts) {
+                        emptyList()
+                    } else {
+                        payload.docStartSnippets
+                    }
                 )
                 ScriptInjector.injectOnPageStarted(
                     webView = session.webView,
@@ -301,7 +306,11 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                     cosmetic = payload.cosmetic,
                     zappedRules = payload.zappedRules,
                     zapperController = app.zapperController,
-                    docStartUserscripts = payload.docStartUserscripts,
+                    docStartUserscripts = if (skipRedundantDocStartUserscripts) {
+                        emptyList()
+                    } else {
+                        payload.docStartUserscripts
+                    },
                     userscriptBridge = app.userscriptBridge,
                     isDestroyed = { session.isDestroyed }
                 )
@@ -1257,21 +1266,25 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
         pageUrl: String,
         scriptId: String,
         reqId: String,
-        requestJson: String
+        requestJson: String,
+        isProactiveRuntime: Boolean
     ) {
         val session = pool.getExisting(tabId) ?: return
         if (session.isDestroyed) return
         val originAtRequest = ScriptInjector.extractOrigin(pageUrl)
         val tokens = session.tokens
+        val targetToken = if (isProactiveRuntime) session.proactiveGmToken else tokens.gmToken
+        val targetRuntimeKey = if (isProactiveRuntime) session.proactiveGmKey else tokens.gmKey
         app.userscriptBridge.handleXmlHttpRequest(
             scriptId = scriptId,
             reqId = reqId,
             requestJson = requestJson,
             pageUrl = pageUrl,
-            bridgeToken = tokens.gmToken,
+            bridgeToken = targetToken,
             tabId = tabId,
-            runtimeKey = tokens.gmKey,
-            isPrivate = session.isPrivate
+            runtimeKey = targetRuntimeKey,
+            isPrivate = session.isPrivate,
+            profileName = session.profileName
         ) { callbackJs ->
             val liveSession = pool.getExisting(tabId) ?: return@handleXmlHttpRequest
             if (liveSession.isDestroyed) return@handleXmlHttpRequest

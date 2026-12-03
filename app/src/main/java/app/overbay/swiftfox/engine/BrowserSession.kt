@@ -126,7 +126,14 @@ interface SessionHostCallbacks : WebNavigationCallbacks, WebChromeCallbacks {
     fun onCosmeticDomTokens(tabId: String, pageUrl: String, classesJson: String, idsJson: String)
     fun onUserscriptSetValue(tabId: String, pageUrl: String, scriptId: String, key: String, valueJson: String)
     fun onUserscriptDeleteValue(tabId: String, pageUrl: String, scriptId: String, key: String)
-    fun onUserscriptXmlHttpRequest(tabId: String, pageUrl: String, scriptId: String, reqId: String, requestJson: String)
+    fun onUserscriptXmlHttpRequest(
+        tabId: String,
+        pageUrl: String,
+        scriptId: String,
+        reqId: String,
+        requestJson: String,
+        isProactiveRuntime: Boolean = false
+    )
     fun onUserscriptAbortXmlHttpRequest(tabId: String, reqId: String)
     fun onPwaChannelMessage(tabId: String, pageUrl: String, event: String, json: String) {}
     override fun onSslErrorPrompt(prompt: SslErrorPrompt) {
@@ -339,8 +346,16 @@ class BrowserSession(
             pageUrl: String,
             scriptId: String,
             reqId: String,
-            requestJson: String
-        ) = currentCallbacks.onUserscriptXmlHttpRequest(tabId, pageUrl, scriptId, reqId, requestJson)
+            requestJson: String,
+            isProactiveRuntime: Boolean
+        ) = currentCallbacks.onUserscriptXmlHttpRequest(
+            tabId,
+            pageUrl,
+            scriptId,
+            reqId,
+            requestJson,
+            isProactiveRuntime
+        )
         override fun onUserscriptAbortXmlHttpRequest(tabId: String, reqId: String) =
             currentCallbacks.onUserscriptAbortXmlHttpRequest(tabId, reqId)
         override fun onPwaChannelMessage(tabId: String, pageUrl: String, event: String, json: String) =
@@ -546,7 +561,7 @@ class BrowserSession(
             setSupportZoom(true)
             useWideViewPort = true
             loadWithOverviewMode = !forceMobileViewport
-            mediaPlaybackRequiresUserGesture = true
+            mediaPlaybackRequiresUserGesture = false
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(true)
             allowFileAccess = false
@@ -704,22 +719,24 @@ class BrowserSession(
                 }
             }
             touchScrollGateHandler = ScriptInjector.registerGlobalTouchScrollGateScript(webView, isolatedWorld)
-            isolatedMediaHandler = IsolatedWorldBridge.addDocumentStartScript(
-                webView = webView,
-                script = IsolatedWorldBridge.buildIsolatedMediaObserverScript(),
-                allowedOrigins = setOf("*"),
-                world = isolatedWorld
-            )
-            domFaviconHandler = IsolatedWorldBridge.addDocumentStartScript(
-                webView = webView,
-                script = IsolatedWorldBridge.buildDomFaviconObserverScript(),
-                allowedOrigins = setOf("*"),
-                world = isolatedWorld
-            )
-            IsolatedWorldBridge.registerIsolatedMessageListener(webView, isolatedWorld) { raw, _, isMainFrame, replyProxy ->
-                if (isDestroyed) return@registerIsolatedMessageListener
-                val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@registerIsolatedMessageListener
-                handleIsolatedChannelMessage(obj, isMainFrame, replyProxy)
+            if (isolatedWorld != null) {
+                isolatedMediaHandler = IsolatedWorldBridge.addDocumentStartScript(
+                    webView = webView,
+                    script = IsolatedWorldBridge.buildIsolatedMediaObserverScript(),
+                    allowedOrigins = setOf("*"),
+                    world = isolatedWorld
+                )
+                domFaviconHandler = IsolatedWorldBridge.addDocumentStartScript(
+                    webView = webView,
+                    script = IsolatedWorldBridge.buildDomFaviconObserverScript(),
+                    allowedOrigins = setOf("*"),
+                    world = isolatedWorld
+                )
+                IsolatedWorldBridge.registerIsolatedMessageListener(webView, isolatedWorld) { raw, _, isMainFrame, replyProxy ->
+                    if (isDestroyed) return@registerIsolatedMessageListener
+                    val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@registerIsolatedMessageListener
+                    handleIsolatedChannelMessage(obj, isMainFrame, replyProxy)
+                }
             }
         }
     }
@@ -890,7 +907,8 @@ class BrowserSession(
             }
 
             "gm" -> {
-                if (token.isEmpty() || (token != curTokens.gmToken && token != proactiveGmToken)) return
+                val isProactiveRuntime = token.isNotEmpty() && token == proactiveGmToken && token != curTokens.gmToken
+                if (token.isEmpty() || (token != curTokens.gmToken && !isProactiveRuntime)) return
                 if (committedOrigin == null || msgOrigin != committedOrigin) return
                 when (obj.optString("action")) {
                     "setValue" -> callbackProxy.onUserscriptSetValue(
@@ -911,7 +929,8 @@ class BrowserSession(
                         pageUrl = committedUrl,
                         scriptId = obj.optString("scriptId", ""),
                         reqId = obj.optString("reqId", ""),
-                        requestJson = obj.optString("requestJson", "")
+                        requestJson = obj.optString("requestJson", ""),
+                        isProactiveRuntime = isProactiveRuntime
                     )
                     "abortXhr" -> callbackProxy.onUserscriptAbortXmlHttpRequest(
                         tabId = tabId,
@@ -1519,6 +1538,9 @@ class BrowserSession(
         documentStartHandlers.addAll(newHandlers)
     }
 
+    val hasProactiveDocumentStartUserscripts: Boolean
+        get() = proactiveUserscriptHandlers.isNotEmpty()
+
     fun updateProactiveDocumentStartUserscripts(
         gmShimInitJs: String,
         documentStartSnippets: List<String>
@@ -1666,7 +1688,7 @@ class BrowserSession(
                                     onResult(captureThumbnail(targetWidth, targetHeight))
                                 }
                             },
-                            Handler(Looper.getMainLooper())
+                            mainHandler
                         )
                         true
                     }.getOrDefault(false)
@@ -2190,7 +2212,8 @@ internal object NoOpSessionHostCallbacks : SessionHostCallbacks {
         pageUrl: String,
         scriptId: String,
         reqId: String,
-        requestJson: String
+        requestJson: String,
+        isProactiveRuntime: Boolean
     ) = Unit
     override fun onUserscriptAbortXmlHttpRequest(tabId: String, reqId: String) = Unit
 }

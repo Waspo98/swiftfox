@@ -363,20 +363,6 @@ class MainActivity : ComponentActivity() {
         const val MAX_BOOKMARKS_IMPORT_BYTES = 10 * 1024 * 1024
     }
 
-    private fun parseFileChooserResult(resultCode: Int, data: Intent?): Array<Uri>? {
-        if (resultCode != RESULT_OK || data == null) return null
-        val clip = data.clipData
-        if (clip != null && clip.itemCount > 0) {
-            val list = buildList {
-                for (i in 0 until clip.itemCount) {
-                    clip.getItemAt(i)?.uri?.let { add(it) }
-                }
-            }
-            if (list.isNotEmpty()) return list.toTypedArray()
-        }
-        return WebChromeClient.FileChooserParams.parseResult(resultCode, data)
-    }
-
     private fun observeFoldablePosture() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {

@@ -408,8 +408,11 @@ class DarkReaderConfigTest {
         )
         assertTrue(prepaint.contains("challenges.cloudflare.com"))
 
-        val probe = DarkReaderInjector(null).buildNativeDarkProbeScript()
+        val probe = DarkReaderInjector(null).buildNativeDarkProbeScript("tok123")
         assertTrue(probe.contains("color-scheme"))
         assertTrue(probe.contains("return 'native'"))
+        assertTrue(probe.contains("p.parentNode.removeChild(p)"))
+        assertTrue(probe.contains("skippedNativeDark:true"))
+        assertTrue(probe.contains("\"tok123\""))
     }
 }

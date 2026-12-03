@@ -229,12 +229,6 @@ class DownloadCoordinator(
                             addRequestHeader("User-Agent", safeUa)
                         }
                     }
-                    if (!initialCookies.isNullOrBlank()) {
-                        val safeCookies = sanitizeHeaderValue(initialCookies)
-                        if (safeCookies.isNotEmpty()) {
-                            addRequestHeader("Cookie", safeCookies)
-                        }
-                    }
                     setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                     setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
                 }

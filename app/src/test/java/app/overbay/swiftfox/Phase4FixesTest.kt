@@ -141,4 +141,41 @@ class Phase4FixesTest {
         )
         assertEquals("/storage/bookmarks?full=1&limit=500&newer=1700000000.12&offset=abc", path)
     }
+
+    @Test
+    fun sslErrorFilterAcceptsMainFrameAndRejectsThirdPartySubresources() {
+        assertTrue(
+            app.overbay.swiftfox.engine.SwiftfoxWebViewClient.isMainFrameSslError(
+                failedUrl = "https://selfsigned.local/dashboard/",
+                lastRequestedMainFrameUrl = "https://selfsigned.local/dashboard",
+                committedMainFrameUrl = "https://example.com/",
+                viewUrl = "https://example.com/"
+            )
+        )
+        assertTrue(
+            app.overbay.swiftfox.engine.SwiftfoxWebViewClient.isMainFrameSslError(
+                failedUrl = "https://selfsigned.local/login",
+                lastRequestedMainFrameUrl = "https://selfsigned.local/",
+                committedMainFrameUrl = "https://example.com/",
+                viewUrl = "https://example.com/"
+            )
+        )
+        assertFalse(
+            app.overbay.swiftfox.engine.SwiftfoxWebViewClient.isMainFrameSslError(
+                failedUrl = "https://badcert-tracker.example.net/pixel.gif",
+                lastRequestedMainFrameUrl = "https://legit.example.com/article",
+                committedMainFrameUrl = "https://legit.example.com/article",
+                viewUrl = "https://legit.example.com/article"
+            )
+        )
+    }
+
+    @Test
+    fun standaloneDisplayModeShimMatchesExactQueriesOnly() {
+        val shim = app.overbay.swiftfox.engine.ScriptInjector.buildStandaloneDisplayModeShimScript()
+        assertTrue(shim.contains("q === '(display-mode:standalone)'"))
+        assertTrue(shim.contains("q === '(display-mode:browser)'"))
+        assertFalse(shim.contains("q.indexOf('(display-mode:standalone)')"))
+        assertFalse(shim.contains("q.indexOf('(display-mode:browser)')"))
+    }
 }

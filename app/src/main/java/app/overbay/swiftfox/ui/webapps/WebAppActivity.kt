@@ -483,20 +483,6 @@ class WebAppActivity : ComponentActivity() {
         }
     }
 
-    private fun parseFileChooserResult(resultCode: Int, data: Intent?): Array<Uri>? {
-        if (resultCode != RESULT_OK || data == null) return null
-        val clip = data.clipData
-        if (clip != null && clip.itemCount > 0) {
-            val list = buildList {
-                for (i in 0 until clip.itemCount) {
-                    clip.getItemAt(i)?.uri?.let { add(it) }
-                }
-            }
-            if (list.isNotEmpty()) return list.toTypedArray()
-        }
-        return WebChromeClient.FileChooserParams.parseResult(resultCode, data)
-    }
-
     private fun applyApplicationNightMode(themeMode: ThemeMode) {
         val targetMode = when (themeMode) {
             ThemeMode.SYSTEM -> UiModeManager.MODE_NIGHT_AUTO

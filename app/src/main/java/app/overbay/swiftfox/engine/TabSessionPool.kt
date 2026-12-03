@@ -534,13 +534,14 @@ class TabSessionPool(
     ) {
         val snapshot = synchronized(lock) { warmSessions.values.toList() }
         snapshot.forEach { session ->
-            if (!enabled || scriptsWithStorage.isEmpty()) {
+            // Skip private tabs so persisted normal-profile GM_* storage is never baked into
+            // private sessions; private tabs inject document-start scripts with merged private storage.
+            if (!enabled || session.isPrivate || scriptsWithStorage.isEmpty()) {
                 session.updateProactiveDocumentStartUserscripts("", emptyList())
             } else {
-                val merged = scriptsWithStorage
                 val gmShim = userscriptBridge.buildShimInitScript(session.proactiveGmToken, session.proactiveGmKey)
                 val snippets = userscriptBridge.buildPerScriptSnippets(
-                    scriptsWithStorage = merged,
+                    scriptsWithStorage = scriptsWithStorage,
                     runAt = app.overbay.swiftfox.features.userscripts.UserscriptRunAt.DOCUMENT_START,
                     bridgeToken = session.proactiveGmToken,
                     runtimeKey = session.proactiveGmKey,
@@ -579,31 +580,6 @@ class TabSessionPool(
 
     fun isDiskRestorePending(tabId: String): Boolean = synchronized(lock) {
         pendingDiskRestores.contains(tabId)
-    }
-
-    fun preloadDiskStateAsync(
-        tabId: String,
-        isPrivate: Boolean,
-        onLoaded: (() -> Unit)? = null
-    ) {
-        if (isPrivate) return
-        val store = diskStore ?: return
-        val scope = ioScope ?: return
-        val alreadyWarmOrCached = synchronized(lock) {
-            warmSessions.containsKey(tabId) || hibernatedBundles.containsKey(tabId)
-        }
-        if (alreadyWarmOrCached || !store.hasState(tabId)) return
-        scope.launch(diskDispatcher) {
-            val loaded = store.loadStateBlocking(tabId, isPrivate = false) ?: return@launch
-            withContext(Dispatchers.Main) {
-                synchronized(lock) {
-                    if (!warmSessions.containsKey(tabId) && !hibernatedBundles.containsKey(tabId)) {
-                        storeHibernatedBundleLocked(tabId, loaded)
-                    }
-                }
-                onLoaded?.invoke()
-            }
-        }
     }
 
     fun captureAndStoreThumbnailAsync(

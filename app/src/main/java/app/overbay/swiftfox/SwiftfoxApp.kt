@@ -231,6 +231,7 @@ class SwiftfoxApp : Application() {
         appScope.launch {
             adblockEngine.tryLoadWarmCacheFast()
         }
+        app.overbay.swiftfox.engine.ExternalAppResolver.warmGenericBrowserCacheAsync(this)
 
         // Register download receiver and reconcile active downloads immediately off WebView startup.
         downloadCoordinator.registerCompletionReceiver(appScope)

@@ -110,33 +110,57 @@ object ExternalAppResolver {
             pkg !in genericBrowserPackages
     }
 
+    fun warmGenericBrowserCacheAsync(context: Context) {
+        val pm = context.applicationContext.packageManager
+        val now = System.currentTimeMillis()
+        val cached = browserPackagesCache
+        if (cached != null && (now - browserPackagesCachedAtMs) < BROWSER_CACHE_TTL_MS) return
+        scheduleGenericBrowserRefresh(pm)
+    }
+
     internal fun cachedGenericBrowserPackages(pm: PackageManager): Set<String> {
         val now = System.currentTimeMillis()
         val cached = browserPackagesCache
         if (cached != null && (now - browserPackagesCachedAtMs) < BROWSER_CACHE_TTL_MS) {
             return cached
         }
-        if (!refreshInFlight) {
-            refreshInFlight = true
-            refreshExecutor.execute {
-                try {
-                    val fresh = runCatching {
-                        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/")).apply {
-                            addCategory(Intent.CATEGORY_BROWSABLE)
-                        }
-                        pm.queryIntentActivities(probe, PackageManager.MATCH_ALL)
-                            .mapNotNull { it.activityInfo?.packageName }
-                            .toSet()
-                    }.getOrNull()
-                    if (fresh != null) {
-                        browserPackagesCache = fresh
-                        browserPackagesCachedAtMs = System.currentTimeMillis()
-                    }
-                } finally {
-                    refreshInFlight = false
+        if (cached != null) {
+            // Serve slightly stale cache immediately and refresh asynchronously off the main thread.
+            scheduleGenericBrowserRefresh(pm)
+            return cached
+        }
+        // Cold cache: resolve synchronously so browsers (e.g. Chrome) are never mistaken for dedicated apps.
+        val fresh = queryGenericBrowserPackages(pm)
+        if (fresh != null) {
+            browserPackagesCache = fresh
+            browserPackagesCachedAtMs = System.currentTimeMillis()
+            return fresh
+        }
+        return emptySet()
+    }
+
+    private fun scheduleGenericBrowserRefresh(pm: PackageManager) {
+        if (refreshInFlight) return
+        refreshInFlight = true
+        refreshExecutor.execute {
+            try {
+                val fresh = queryGenericBrowserPackages(pm)
+                if (fresh != null) {
+                    browserPackagesCache = fresh
+                    browserPackagesCachedAtMs = System.currentTimeMillis()
                 }
+            } finally {
+                refreshInFlight = false
             }
         }
-        return cached ?: emptySet()
     }
+
+    private fun queryGenericBrowserPackages(pm: PackageManager): Set<String>? = runCatching {
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/")).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+        pm.queryIntentActivities(probe, PackageManager.MATCH_ALL)
+            .mapNotNull { it.activityInfo?.packageName }
+            .toSet()
+    }.getOrNull()
 }

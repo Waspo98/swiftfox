@@ -656,67 +656,74 @@ object ScriptInjector {
         world = world
     )
 
+    internal fun buildStandaloneDisplayModeShimScript(): String = """
+        (function() {
+          if (window !== window.top) return;
+          if (window.__sfStandaloneShim) return;
+          window.__sfStandaloneShim = true;
+          try {
+            if (typeof window.navigator.standalone === 'undefined') {
+              Object.defineProperty(window.navigator, 'standalone', {
+                get: function() { return true; },
+                configurable: true
+              });
+            }
+          } catch (_e) {}
+          try {
+            var origMatchMedia = window.matchMedia;
+            if (typeof origMatchMedia === 'function') {
+              window.matchMedia = function(query) {
+                var q = String(query || '').toLowerCase().replace(/\s+/g, '');
+                var isStandaloneExact = q === '(display-mode:standalone)' ||
+                  q === 'alland(display-mode:standalone)' ||
+                  q === 'screenand(display-mode:standalone)';
+                if (isStandaloneExact) {
+                  return {
+                    matches: true,
+                    media: query,
+                    onchange: null,
+                    addListener: function() {},
+                    removeListener: function() {},
+                    addEventListener: function() {},
+                    removeEventListener: function() {},
+                    dispatchEvent: function() { return false; }
+                  };
+                }
+                var isBrowserExact = q === '(display-mode:browser)' ||
+                  q === 'alland(display-mode:browser)' ||
+                  q === 'screenand(display-mode:browser)';
+                if (isBrowserExact) {
+                  return {
+                    matches: false,
+                    media: query,
+                    onchange: null,
+                    addListener: function() {},
+                    removeListener: function() {},
+                    addEventListener: function() {},
+                    removeEventListener: function() {},
+                    dispatchEvent: function() { return false; }
+                  };
+                }
+                return origMatchMedia.call(window, query);
+              };
+            }
+          } catch (_e) {}
+        })();
+    """.trimIndent()
+
+    fun registerStandaloneDisplayModeShim(webView: WebView): ScriptHandler? {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return null
+        return runCatching {
+            WebViewCompat.addDocumentStartJavaScript(webView, buildStandaloneDisplayModeShimScript(), setOf("*"))
+        }.getOrNull()
+    }
+
     /**
      * Ensures standalone PWAs report the device's CSS width (`width=device-width`) rather than
      * falling back to Chromium's 980px desktop virtual viewport when pages omit or hardcode a
      * wider viewport tag. Existing `width=device-width` directives (e.g. `viewport-fit=cover`)
      * are preserved untouched.
      */
-    fun registerStandaloneDisplayModeShim(webView: WebView): ScriptHandler? {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return null
-        val script = """
-            (function() {
-              if (window !== window.top) return;
-              if (window.__sfStandaloneShim) return;
-              window.__sfStandaloneShim = true;
-              try {
-                if (typeof window.navigator.standalone === 'undefined') {
-                  Object.defineProperty(window.navigator, 'standalone', {
-                    get: function() { return true; },
-                    configurable: true
-                  });
-                }
-              } catch (_e) {}
-              try {
-                var origMatchMedia = window.matchMedia;
-                if (typeof origMatchMedia === 'function') {
-                  window.matchMedia = function(query) {
-                    var q = String(query || '').toLowerCase().replace(/\s+/g, '');
-                    if (q.indexOf('(display-mode:standalone)') !== -1) {
-                      return {
-                        matches: true,
-                        media: query,
-                        onchange: null,
-                        addListener: function() {},
-                        removeListener: function() {},
-                        addEventListener: function() {},
-                        removeEventListener: function() {},
-                        dispatchEvent: function() { return false; }
-                      };
-                    }
-                    if (q.indexOf('(display-mode:browser)') !== -1) {
-                      return {
-                        matches: false,
-                        media: query,
-                        onchange: null,
-                        addListener: function() {},
-                        removeListener: function() {},
-                        addEventListener: function() {},
-                        removeEventListener: function() {},
-                        dispatchEvent: function() { return false; }
-                      };
-                    }
-                    return origMatchMedia.call(window, query);
-                  };
-                }
-              } catch (_e) {}
-            })();
-        """.trimIndent()
-        return runCatching {
-            WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
-        }.getOrNull()
-    }
-
     fun buildEnsureMobileViewportScript(): String = """
         (function() {
           if (window !== window.top) return;
@@ -1149,7 +1156,7 @@ object ScriptInjector {
                 }
             }
             if (darkState.skipNativeDark && !darkState.isSiteOverride) {
-                webView.evaluateJavascript(darkReaderInjector.buildNativeDarkProbeScript()) { probe ->
+                webView.evaluateJavascript(darkReaderInjector.buildNativeDarkProbeScript(tokens.darkReaderToken)) { probe ->
                     if (isDestroyed()) return@evaluateJavascript
                     if (probe?.trim() == "\"native\"") {
                         return@evaluateJavascript

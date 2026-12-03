@@ -375,11 +375,6 @@ class SwiftfoxWebViewClient(
         return parsed to safeFallback
     }
 
-    internal fun isSafeScalarExtraValue(value: Any?): Boolean = when (value) {
-        is String, is Int, is Long, is Boolean, is Float, is Double, is CharSequence -> true
-        else -> false
-    }
-
     @Suppress("DEPRECATION")
     private fun filterSafeScalarExtras(source: Bundle?): Bundle? {
         if (source == null || source.isEmpty) return null
@@ -622,6 +617,7 @@ class SwiftfoxWebViewClient(
 
     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
         val failedUrl = error.url.orEmpty()
+        val requestedBeforeReset = lastRequestedMainFrameUrl
         if (failedUrl.isNotBlank() && failedUrl == lastRequestedMainFrameUrl) {
             lastRequestedMainFrameUrl = committedMainFrameUrl
         }
@@ -642,6 +638,16 @@ class SwiftfoxWebViewClient(
         val host = OmniboxEngine.normalizeHost(OmniboxEngine.extractHost(failedUrl))
         if (host.isNotBlank() && (host to error.primaryError) in approvedSslErrors) {
             handler.proceed()
+            return
+        }
+        if (!isMainFrameSslError(
+                failedUrl = failedUrl,
+                lastRequestedMainFrameUrl = requestedBeforeReset,
+                committedMainFrameUrl = committedMainFrameUrl,
+                viewUrl = view.url.orEmpty()
+            )
+        ) {
+            handler.cancel()
             return
         }
         pendingSslHandler?.let { if (it !== handler) runCatching { it.cancel() } }
@@ -937,6 +943,36 @@ class SwiftfoxWebViewClient(
         private val TRANSPARENT_EMPTY_HTML_BYTES =
             "<!doctype html><html><head><style>html,body{margin:0;padding:0;background:transparent!important;}</style></head><body></body></html>"
                 .toByteArray(Charsets.UTF_8)
+
+        internal fun isMainFrameSslError(
+            failedUrl: String,
+            lastRequestedMainFrameUrl: String,
+            committedMainFrameUrl: String,
+            viewUrl: String
+        ): Boolean {
+            val cleanFailed = normalizeUrlForMainFrameCompare(failedUrl)
+            if (cleanFailed.isEmpty()) return false
+            val cleanRequested = normalizeUrlForMainFrameCompare(lastRequestedMainFrameUrl)
+            val cleanCommitted = normalizeUrlForMainFrameCompare(committedMainFrameUrl)
+            val cleanView = normalizeUrlForMainFrameCompare(viewUrl)
+            if (cleanRequested.isEmpty() && cleanCommitted.isEmpty() && cleanView.isEmpty()) {
+                return true
+            }
+            if (cleanFailed == cleanRequested || cleanFailed == cleanView || cleanFailed == cleanCommitted) {
+                return true
+            }
+            if (cleanRequested.isNotEmpty() && cleanRequested != cleanCommitted) {
+                val failedHost = OmniboxEngine.normalizeHost(OmniboxEngine.extractHost(failedUrl))
+                val requestedHost = OmniboxEngine.normalizeHost(OmniboxEngine.extractHost(lastRequestedMainFrameUrl))
+                if (failedHost.isNotBlank() && failedHost == requestedHost) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private fun normalizeUrlForMainFrameCompare(url: String): String =
+            url.trim().substringBefore('#').trimEnd('/')
 
         internal data class DecodedSurrogate(
             val mimeType: String,

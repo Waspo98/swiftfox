@@ -219,46 +219,60 @@ class DarkReaderInjector(context: Context?) {
      * Tiny (~1 KB) synchronous native-dark probe used when `skipNativeDark == true && !isSiteOverride`
      * so pages that already render natively dark avoid receiving/parsing the ~150 KB Dark Reader bundle.
      */
-    fun buildNativeDarkProbeScript(): String = """
-        (function(){
-          try{
-            var p=document.getElementById('swiftfox-prepaint-dark');
-            var prevD=p?!!p.disabled:false, prevSD=(p&&p.sheet)?!!p.sheet.disabled:false;
-            if(p){p.disabled=true;if(p.sheet)p.sheet.disabled=true;}
-            try{
-              var metas=document.querySelectorAll('meta[name]');
-              for(var i=0;i<metas.length;i++){
-                if((metas[i].getAttribute('name')||'').toLowerCase()==='color-scheme'){
-                  var mc=(metas[i].getAttribute('content')||'').toLowerCase().split(/[\s,]+/);
-                  if(mc.indexOf('dark')!==-1&&mc.indexOf('light')===-1) return 'native';
-                }
-              }
-              var root=document.documentElement;
-              if(root&&window.getComputedStyle){
-                var cs=(window.getComputedStyle(root).colorScheme||'').toLowerCase().split(/[\s,]+/);
-                if(cs.indexOf('dark')!==-1&&cs.indexOf('light')===-1) return 'native';
-                var els=[document.body,root];
-                for(var j=0;j<els.length;j++){
-                  if(!els[j])continue;
-                  var bg=window.getComputedStyle(els[j]).backgroundColor;
-                  var m=bg&&bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
-                  if(m){
-                    var a=m[4]!==undefined?parseFloat(m[4]):1;
-                    if(a>0.5){
-                      var lum=(0.2126*parseInt(m[1],10)+0.7152*parseInt(m[2],10)+0.0722*parseInt(m[3],10))/255;
-                      if(lum<0.22)return 'native';
-                      if(lum>=0.22)return 'light';
+    fun buildNativeDarkProbeScript(bridgeToken: String = ""): String {
+        val tokenLit = json.encodeToString(bridgeToken)
+        val notifyJs = if (bridgeToken.isNotBlank()) {
+            "var ch=window.SwiftfoxNativeChannel;if(ch&&typeof ch.postMessage==='function'){try{ch.postMessage(JSON.stringify({channel:'darkReader',token:$tokenLit,json:JSON.stringify({skippedNativeDark:true})}));}catch(e){}}"
+        } else {
+            ""
+        }
+        return """
+            (function(){
+              var isNative=false;
+              try{
+                var p=document.getElementById('swiftfox-prepaint-dark');
+                var prevD=p?!!p.disabled:false, prevSD=(p&&p.sheet)?!!p.sheet.disabled:false;
+                if(p){p.disabled=true;if(p.sheet)p.sheet.disabled=true;}
+                try{
+                  var metas=document.querySelectorAll('meta[name]');
+                  for(var i=0;i<metas.length;i++){
+                    if((metas[i].getAttribute('name')||'').toLowerCase()==='color-scheme'){
+                      var mc=(metas[i].getAttribute('content')||'').toLowerCase().split(/[\s,]+/);
+                      if(mc.indexOf('dark')!==-1&&mc.indexOf('light')===-1){isNative=true;return 'native';}
                     }
                   }
+                  var root=document.documentElement;
+                  if(root&&window.getComputedStyle){
+                    var cs=(window.getComputedStyle(root).colorScheme||'').toLowerCase().split(/[\s,]+/);
+                    if(cs.indexOf('dark')!==-1&&cs.indexOf('light')===-1){isNative=true;return 'native';}
+                    var els=[document.body,root];
+                    for(var j=0;j<els.length;j++){
+                      if(!els[j])continue;
+                      var bg=window.getComputedStyle(els[j]).backgroundColor;
+                      var m=bg&&bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+                      if(m){
+                        var a=m[4]!==undefined?parseFloat(m[4]):1;
+                        if(a>0.5){
+                          var lum=(0.2126*parseInt(m[1],10)+0.7152*parseInt(m[2],10)+0.0722*parseInt(m[3],10))/255;
+                          if(lum<0.22){isNative=true;return 'native';}
+                          if(lum>=0.22)return 'light';
+                        }
+                      }
+                    }
+                  }
+                }finally{
+                  if(isNative){
+                    if(p&&p.parentNode){try{p.parentNode.removeChild(p);}catch(e){}}
+                    $notifyJs
+                  }else if(p){
+                    p.disabled=prevD;if(p.sheet)p.sheet.disabled=prevSD;
+                  }
                 }
-              }
-            }finally{
-              if(p){p.disabled=prevD;if(p.sheet)p.sheet.disabled=prevSD;}
-            }
-          }catch(e){}
-          return 'unknown';
-        })();
-    """.trimIndent()
+              }catch(e){}
+              return 'unknown';
+            })();
+        """.trimIndent()
+    }
 
     fun parseStatusJson(raw: String): DarkReaderStatusEvent? {
         if (raw.isBlank()) return null

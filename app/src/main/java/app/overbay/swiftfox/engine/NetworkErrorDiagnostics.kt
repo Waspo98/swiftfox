@@ -143,18 +143,11 @@ object NetworkErrorDiagnostics {
                 directProbeSummary = null
             )
         }
-        if (!hasInternetConnectivity) {
+        if (!shouldRunDnsLookup(isPrivate = isPrivate, hasInternetConnectivity = hasInternetConnectivity)) {
             return@withContext ConnectionDiagnosticResult(
                 resolvedIps = emptyList(),
                 hasSinkholeOrLoopbackIp = false,
-                directProbeSummary = "Device appears offline"
-            )
-        }
-        if (isPrivate) {
-            return@withContext ConnectionDiagnosticResult(
-                resolvedIps = emptyList(),
-                hasSinkholeOrLoopbackIp = false,
-                directProbeSummary = null
+                directProbeSummary = if (!hasInternetConnectivity) "Device appears offline" else null
             )
         }
 

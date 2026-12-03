@@ -81,8 +81,8 @@ android {
         applicationId = if (isBeta) "app.overbay.swiftfox.beta" else "app.overbay.swiftfox"
         minSdk = 31
         targetSdk = 35
-        versionCode = 30
-        versionName = if (isBeta) "0.4.10-beta" else "0.4.10"
+        versionCode = 31
+        versionName = if (isBeta) "0.5.0-beta" else "0.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

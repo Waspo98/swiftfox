@@ -58,6 +58,19 @@ interface WebNavigationCallbacks {
         cachedPageHost: String,
         headers: Map<String, String>
     ): Boolean = shouldBlockNetworkRequest(tabId, requestUrl, pageUrl, headers)
+    fun checkNetworkRequest(
+        tabId: String,
+        isPrivate: Boolean,
+        requestUrl: String,
+        pageUrl: String,
+        cachedPageHost: String,
+        headers: Map<String, String>
+    ): app.overbay.swiftfox.features.adblock.NetworkBlockResult =
+        if (shouldBlockNetworkRequest(tabId, isPrivate, requestUrl, pageUrl, cachedPageHost, headers)) {
+            app.overbay.swiftfox.features.adblock.NetworkBlockResult.BLOCKED
+        } else {
+            app.overbay.swiftfox.features.adblock.NetworkBlockResult.ALLOWED
+        }
     fun onPageStarted(tabId: String, url: String, canGoBack: Boolean, canGoForward: Boolean)
     fun onInjectOnPageStarted(tabId: String, url: String)
     fun onPageFinished(tabId: String, url: String, title: String, canGoBack: Boolean, canGoForward: Boolean)
@@ -271,8 +284,9 @@ class SwiftfoxWebViewClient(
         val pageUrl = lastRequestedMainFrameUrl.ifBlank { committedMainFrameUrl }.ifBlank { url }
         val pageHost = resolveCachedPageHost(pageUrl)
         val headers = request.requestHeaders ?: emptyMap()
-        if (callbacks.shouldBlockNetworkRequest(tabId, isPrivate, url, pageUrl, pageHost, headers)) {
-            return buildBlockedSubresourceResponse(url, headers)
+        val result = callbacks.checkNetworkRequest(tabId, isPrivate, url, pageUrl, pageHost, headers)
+        if (result.blocked) {
+            return buildSurrogateOrBlockedResponse(url, headers, result.redirectDataUri)
         }
 
         return null
@@ -506,7 +520,9 @@ class SwiftfoxWebViewClient(
         // Rotate origin tokens inside onInjectOnPageFinished BEFORE capturing mediaTokenProvider()
         // so cross-origin redirects and restored loads embed the active post-rotation media token.
         callbacks.onInjectOnPageFinished(tabId, safeUrl)
-        injectRuntimeHelpers(view, mediaTokenProvider())
+        if (!IsolatedWorldBridge.isIsolatedWorldSupported()) {
+            injectRuntimeHelpers(view, mediaTokenProvider())
+        }
         callbacks.onPageFinished(
             tabId = tabId,
             url = safeUrl,
@@ -896,6 +912,55 @@ class SwiftfoxWebViewClient(
         private val TRANSPARENT_EMPTY_HTML_BYTES =
             "<!doctype html><html><head><style>html,body{margin:0;padding:0;background:transparent!important;}</style></head><body></body></html>"
                 .toByteArray(Charsets.UTF_8)
+
+        internal data class DecodedSurrogate(
+            val mimeType: String,
+            val encoding: String?,
+            val bytes: ByteArray
+        )
+
+        internal fun decodeSurrogateDataUri(redirectDataUri: String?): DecodedSurrogate? {
+            if (redirectDataUri.isNullOrBlank() || !redirectDataUri.startsWith("data:", ignoreCase = true)) {
+                return null
+            }
+            val commaIdx = redirectDataUri.indexOf(',')
+            if (commaIdx <= 5) return null
+            val meta = redirectDataUri.substring(5, commaIdx)
+            val mime = meta.substringBefore(';').trim().ifBlank { "text/plain" }
+            val payload = redirectDataUri.substring(commaIdx + 1)
+            val bytes = runCatching {
+                if (meta.contains(";base64", ignoreCase = true)) {
+                    java.util.Base64.getDecoder().decode(payload)
+                } else {
+                    java.net.URLDecoder.decode(payload, "UTF-8").toByteArray(Charsets.UTF_8)
+                }
+            }.getOrNull() ?: return null
+            val encoding = if (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json")) {
+                "UTF-8"
+            } else {
+                null
+            }
+            return DecodedSurrogate(mimeType = mime, encoding = encoding, bytes = bytes)
+        }
+
+        internal fun buildSurrogateOrBlockedResponse(
+            url: String,
+            headers: Map<String, String>,
+            redirectDataUri: String?
+        ): WebResourceResponse {
+            val decoded = decodeSurrogateDataUri(redirectDataUri)
+            if (decoded != null) {
+                return WebResourceResponse(
+                    decoded.mimeType,
+                    decoded.encoding,
+                    200,
+                    "OK",
+                    mapOf("Access-Control-Allow-Origin" to "*"),
+                    ByteArrayInputStream(decoded.bytes)
+                )
+            }
+            return buildBlockedSubresourceResponse(url, headers)
+        }
 
         internal fun buildBlockedSubresourceResponse(
             url: String,

@@ -8,6 +8,7 @@ import app.overbay.swiftfox.data.db.UserscriptEntity
 import app.overbay.swiftfox.data.db.ZappedRuleEntity
 import app.overbay.swiftfox.data.prefs.BrowserSettings
 import app.overbay.swiftfox.features.adblock.CosmeticPayload
+import app.overbay.swiftfox.features.adblock.NetworkBlockResult
 import app.overbay.swiftfox.features.darkreader.DarkReaderConfig
 import app.overbay.swiftfox.features.darkreader.ResolvedWebDarkState
 import app.overbay.swiftfox.features.omnibox.OmniboxEngine
@@ -89,10 +90,24 @@ class SessionEngineCoordinator(
         headers: Map<String, String>,
         globalEnabled: Boolean,
         siteDisabled: Boolean
-    ): Boolean {
-        if (!globalEnabled || siteDisabled) return false
+    ): Boolean = checkNetworkRequest(
+        requestUrl = requestUrl,
+        pageUrl = pageUrl,
+        headers = headers,
+        globalEnabled = globalEnabled,
+        siteDisabled = siteDisabled
+    ).blocked
+
+    fun checkNetworkRequest(
+        requestUrl: String,
+        pageUrl: String,
+        headers: Map<String, String>,
+        globalEnabled: Boolean,
+        siteDisabled: Boolean
+    ): NetworkBlockResult {
+        if (!globalEnabled || siteDisabled) return NetworkBlockResult.ALLOWED
         val resourceType = app.adblockEngine.inferResourceType(requestUrl, headers)
-        return app.adblockEngine.shouldBlock(
+        return app.adblockEngine.checkNetworkRequest(
             requestUrl = requestUrl,
             pageUrl = pageUrl,
             resourceType = resourceType,

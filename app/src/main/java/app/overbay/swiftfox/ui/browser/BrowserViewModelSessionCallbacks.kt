@@ -23,6 +23,7 @@ import app.overbay.swiftfox.engine.ScriptInjector
 import app.overbay.swiftfox.engine.SessionHostCallbacks
 import app.overbay.swiftfox.engine.SitePermissionPrompt
 import app.overbay.swiftfox.engine.SslErrorPrompt
+import app.overbay.swiftfox.features.adblock.NetworkBlockResult
 import app.overbay.swiftfox.features.darkreader.DarkReaderConfig
 import app.overbay.swiftfox.features.icons.FaviconRepository
 import app.overbay.swiftfox.features.omnibox.OmniboxEngine
@@ -87,9 +88,18 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
         pageUrl: String,
         cachedPageHost: String,
         headers: Map<String, String>
-    ): Boolean {
+    ): Boolean = checkNetworkRequest(tabId, isPrivate, requestUrl, pageUrl, cachedPageHost, headers).blocked
+
+    override fun checkNetworkRequest(
+        tabId: String,
+        isPrivate: Boolean,
+        requestUrl: String,
+        pageUrl: String,
+        cachedPageHost: String,
+        headers: Map<String, String>
+    ): NetworkBlockResult {
         val state = _uiState.value
-        if (!state.settings.adblockEnabled) return false
+        if (!state.settings.adblockEnabled) return NetworkBlockResult.ALLOWED
         val siteDisabled = if (cachedPageHost.isEmpty()) {
             false
         } else if (isPrivate) {
@@ -97,14 +107,14 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
         } else {
             state.siteOverrides[cachedPageHost]?.adblockDisabled == true
         }
-        val blocked = app.sessionEngineCoordinator.shouldBlockNetworkRequest(
+        val result = app.sessionEngineCoordinator.checkNetworkRequest(
             requestUrl = requestUrl,
             pageUrl = pageUrl,
             headers = headers,
             globalEnabled = true,
             siteDisabled = siteDisabled
         )
-        if (blocked) {
+        if (result.blocked) {
             val newTotal = blockedCountByTab
                 .computeIfAbsent(tabId) { AtomicInteger(0) }
                 .incrementAndGet()
@@ -114,7 +124,7 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                 _activeTabBlockedCount.value = 1
             }
         }
-        return blocked
+        return result
     }
 
     override fun onPageStarted(
@@ -280,6 +290,7 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                 session.updateDocumentStartScripts(
                     origin = expectedOrigin,
                     cosmeticCss = payload.cosmetic.css,
+                    cosmeticScriptletJs = payload.cosmetic.injectedScript,
                     zappedCss = payload.zappedCss,
                     gmShimInitJs = payload.gmShimInitJs,
                     documentStartUserscriptSnippets = payload.docStartSnippets
@@ -1221,7 +1232,8 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
             pageUrl = pageUrl,
             bridgeToken = tokens.gmToken,
             tabId = tabId,
-            runtimeKey = tokens.gmKey
+            runtimeKey = tokens.gmKey,
+            isPrivate = session.isPrivate
         ) { callbackJs ->
             val liveSession = pool.getExisting(tabId) ?: return@handleXmlHttpRequest
             if (liveSession.isDestroyed) return@handleXmlHttpRequest

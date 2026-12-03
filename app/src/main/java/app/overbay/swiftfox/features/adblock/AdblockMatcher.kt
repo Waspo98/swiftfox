@@ -16,6 +16,16 @@ data class CosmeticPayload(
     val exceptions: List<String> = emptyList()
 )
 
+data class NetworkBlockResult(
+    val blocked: Boolean,
+    val redirectDataUri: String? = null
+) {
+    companion object {
+        val ALLOWED = NetworkBlockResult(blocked = false, redirectDataUri = null)
+        val BLOCKED = NetworkBlockResult(blocked = true, redirectDataUri = null)
+    }
+}
+
 interface AdblockMatcher {
     fun checkNetworkRequest(url: String, sourceUrl: String, requestType: String): Boolean
     /**
@@ -28,6 +38,21 @@ interface AdblockMatcher {
         requestType: String,
         requestTypeCode: Int = NativeAdblockBridge.codeForRequestType(requestType)
     ): Int = if (checkNetworkRequest(url, sourceUrl, requestType)) 1 else 0
+
+    /**
+     * Detailed check returning `null` if the matcher handle was already closed,
+     * [NetworkBlockResult.ALLOWED] if allowed, or a blocked result with optional `$redirect` data URI.
+     */
+    fun checkNetworkRequestDetailed(
+        url: String,
+        sourceUrl: String,
+        requestType: String,
+        requestTypeCode: Int = NativeAdblockBridge.codeForRequestType(requestType)
+    ): NetworkBlockResult? = when (checkNetworkRequestTriState(url, sourceUrl, requestType, requestTypeCode)) {
+        -1 -> null
+        1 -> NetworkBlockResult.BLOCKED
+        else -> NetworkBlockResult.ALLOWED
+    }
 
     fun cosmeticResources(url: String): CosmeticPayload
     fun hiddenClassIdCss(
@@ -84,6 +109,23 @@ class NativeAdblockMatcher(
         val active = handle
         if (active == 0L || !NativeAdblockBridge.isLoaded) return -1
         if (NativeAdblockBridge.nativeCheckNetworkRequestCode(active, url, sourceUrl, requestTypeCode)) 1 else 0
+    }
+
+    override fun checkNetworkRequestDetailed(
+        url: String,
+        sourceUrl: String,
+        requestType: String,
+        requestTypeCode: Int
+    ): NetworkBlockResult? = lock.read {
+        val active = handle
+        if (active == 0L || !NativeAdblockBridge.isLoaded) return null
+        val detailed = NativeAdblockBridge.nativeCheckNetworkRequestDetailed(active, url, sourceUrl, requestTypeCode)
+            ?: return NetworkBlockResult.ALLOWED
+        if (detailed.isEmpty()) {
+            NetworkBlockResult.BLOCKED
+        } else {
+            NetworkBlockResult(blocked = true, redirectDataUri = detailed)
+        }
     }
 
     override fun cosmeticResources(url: String): CosmeticPayload {

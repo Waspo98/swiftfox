@@ -179,8 +179,9 @@ class UserscriptBridge internal constructor(
                 if (urlGuardJs.isNotEmpty()) {
                     append(urlGuardJs)
                 }
+                append("    var __sfRunUrl = (window.location ? (window.location.origin + window.location.pathname + window.location.search) : '');\n")
                 append("    if (typeof __sfRt.claimRun === 'function' && !__sfRt.claimRun(")
-                append(tokenLit).append(", ").append(runKeyLit).append(")) return;\n")
+                append(tokenLit).append(", ").append(runKeyLit).append(" + ':' + __sfRunUrl)) return;\n")
                 append("    var __sfApi = __sfRt.createApi(")
                 append(tokenLit).append(", ")
                 append(scriptIdLit).append(", ")
@@ -354,6 +355,7 @@ class UserscriptBridge internal constructor(
         bridgeToken: String = "",
         tabId: String = "",
         runtimeKey: String = DEFAULT_RUNTIME_KEY,
+        isPrivate: Boolean = false,
         onJsCallback: (String) -> Unit
     ) {
         if (scriptId.isBlank() || reqId.isBlank()) return
@@ -487,6 +489,8 @@ class UserscriptBridge internal constructor(
                 else -> rawTimeout.coerceIn(MIN_XHR_TIMEOUT_MS, MAX_XHR_TIMEOUT_MS)
             }
             val data = reqObj["data"]?.jsonPrimitive?.contentOrNull
+            val responseType = reqObj["responseType"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT).orEmpty()
+            val anonymous = reqObj["anonymous"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
             if (data != null && data.toByteArray(Charsets.UTF_8).size > MAX_XHR_REQUEST_BYTES) {
                 dispatchResolveXhr(
                     bridgeToken = bridgeToken,
@@ -566,11 +570,23 @@ class UserscriptBridge internal constructor(
                         .url(currentUrl)
                         .method(currentMethod, currentBody)
                     val bodyHasContentType = currentBody?.contentType() != null
+                    var hasCookieHeader = false
                     currentHeaders.forEach { (headerName, headerValue) ->
+                        if (headerName.equals("Cookie", ignoreCase = true)) hasCookieHeader = true
                         if (bodyHasContentType && headerName.equals("Content-Type", ignoreCase = true)) {
                             return@forEach
                         }
                         runCatching { requestBuilder.addHeader(headerName, headerValue) }
+                    }
+                    if (!anonymous && !isPrivate && !hasCookieHeader) {
+                        val cookieStr = withContext(mainDispatcher) {
+                            runCatching {
+                                android.webkit.CookieManager.getInstance().getCookie(currentUrl.toString())
+                            }.getOrNull()
+                        }
+                        if (!cookieStr.isNullOrBlank()) {
+                            runCatching { requestBuilder.addHeader("Cookie", cookieStr) }
+                        }
                     }
 
                     val call = hopClient.newCall(requestBuilder.build())
@@ -612,14 +628,31 @@ class UserscriptBridge internal constructor(
                             nextStepUrl = resolved
                         } else {
                             val responseHeaders = response.headers.joinToString("\r\n") { (name, value) -> "$name: $value" }
-                            val responseText = readBoundedBodyString(response.body, MAX_XHR_RESPONSE_BYTES)
-                            terminalPayload = buildJsonObject {
-                                put("status", response.code)
-                                put("statusText", response.message)
-                                put("responseText", responseText)
-                                put("responseHeaders", responseHeaders)
-                                put("finalUrl", response.request.url.toString())
-                                put("readyState", 4)
+                            val isBinary = responseType == "arraybuffer" || responseType == "blob"
+                            val contentType = response.header("Content-Type").orEmpty()
+                            if (isBinary) {
+                                val rawBytes = readBoundedBodyBytes(response.body, MAX_XHR_RESPONSE_BYTES)
+                                val b64 = java.util.Base64.getEncoder().encodeToString(rawBytes)
+                                terminalPayload = buildJsonObject {
+                                    put("status", response.code)
+                                    put("statusText", response.message)
+                                    put("responseText", "")
+                                    put("responseBase64", b64)
+                                    put("contentType", contentType)
+                                    put("responseHeaders", responseHeaders)
+                                    put("finalUrl", response.request.url.toString())
+                                    put("readyState", 4)
+                                }
+                            } else {
+                                val responseText = readBoundedBodyString(response.body, MAX_XHR_RESPONSE_BYTES)
+                                terminalPayload = buildJsonObject {
+                                    put("status", response.code)
+                                    put("statusText", response.message)
+                                    put("responseText", responseText)
+                                    put("responseHeaders", responseHeaders)
+                                    put("finalUrl", response.request.url.toString())
+                                    put("readyState", 4)
+                                }
                             }
                         }
                     }
@@ -818,6 +851,29 @@ class UserscriptBridge internal constructor(
         val cleanRule = rule.removePrefix("*.").removePrefix("[").removeSuffix("]").trimEnd('.')
         if (cleanRule.isEmpty()) return false
         return targetHost == cleanRule || targetHost.endsWith(".$cleanRule")
+    }
+
+    private fun readBoundedBodyBytes(body: ResponseBody?, maxBytes: Int): ByteArray {
+        if (body == null) return ByteArray(0)
+        val contentLength = body.contentLength()
+        if (contentLength > maxBytes) {
+            throw IOException("Response exceeds ${maxBytes / (1024 * 1024)} MB limit")
+        }
+        val out = java.io.ByteArrayOutputStream()
+        body.byteStream().use { input ->
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IOException("Response exceeds ${maxBytes / (1024 * 1024)} MB limit")
+                }
+                out.write(buf, 0, n)
+            }
+        }
+        return out.toByteArray()
     }
 
     private fun readBoundedBodyString(body: ResponseBody?, maxBytes: Int): String {

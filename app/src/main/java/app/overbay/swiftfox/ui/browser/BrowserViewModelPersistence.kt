@@ -115,6 +115,7 @@ internal fun BrowserViewModel.observePersistence() {
             .map { summaries -> summaries.map { it.toMetadataEntity() } }
             .collectLatest { scripts ->
                 _userscripts.value = scripts
+                syncProactiveDocumentStartUserscripts()
             }
     }
 

@@ -21,6 +21,9 @@ import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.JavaScriptExecutionException
+import androidx.webkit.JavaScriptExecutionWorld
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
@@ -28,6 +31,7 @@ import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.webkit.WebViewOutcomeReceiver
 import app.overbay.swiftfox.data.prefs.ExternalAppLinkPolicy
 import app.overbay.swiftfox.data.prefs.SiteMode
 import app.overbay.swiftfox.features.darkreader.DarkReaderInjector
@@ -120,6 +124,7 @@ interface SessionHostCallbacks : WebNavigationCallbacks, WebChromeCallbacks {
         prompt.result?.cancel()
         prompt.promptResult?.cancel()
     }
+    fun onDomFaviconsDiscovered(tabId: String, pageUrl: String, iconUrls: List<String>) {}
 }
 
 class BrowserSession(
@@ -169,6 +174,21 @@ class BrowserSession(
             cachedPageHost: String,
             headers: Map<String, String>
         ): Boolean = currentCallbacks.shouldBlockNetworkRequest(
+            tabId,
+            isPrivate,
+            requestUrl,
+            pageUrl,
+            cachedPageHost,
+            headers
+        )
+        override fun checkNetworkRequest(
+            tabId: String,
+            isPrivate: Boolean,
+            requestUrl: String,
+            pageUrl: String,
+            cachedPageHost: String,
+            headers: Map<String, String>
+        ) = currentCallbacks.checkNetworkRequest(
             tabId,
             isPrivate,
             requestUrl,
@@ -307,6 +327,8 @@ class BrowserSession(
             currentCallbacks.onClientCertRequest(request)
         override fun onJsDialogPrompt(prompt: JsDialogPrompt) =
             currentCallbacks.onJsDialogPrompt(prompt)
+        override fun onDomFaviconsDiscovered(tabId: String, pageUrl: String, iconUrls: List<String>) =
+            currentCallbacks.onDomFaviconsDiscovered(tabId, pageUrl, iconUrls)
     }
 
     private val mutableContext = MutableContextWrapper(context)
@@ -315,6 +337,9 @@ class BrowserSession(
     @Volatile
     var tokens: BridgeTokenSet = BridgeTokenSet.generate()
         private set
+
+    val proactiveGmToken: String = generateHexToken()
+    val proactiveGmKey: String = "__sfGmPro_${proactiveGmToken.take(12)}"
 
     private val originTokensLock = Any()
     private val originTokens = LinkedHashMap<String, BridgeTokenSet>(8, 0.75f, true)
@@ -335,7 +360,13 @@ class BrowserSession(
     private val linuxDesktopUserAgent: String
     private val defaultUserAgentMetadata: UserAgentMetadata?
     private val documentStartHandlers = mutableListOf<ScriptHandler>()
+    private val proactiveUserscriptHandlers = mutableListOf<ScriptHandler>()
+    private val isolatedWorld: JavaScriptExecutionWorld? = IsolatedWorldBridge.createWorldOrNull(webView)
+    private var mainFrameIsolatedReplyProxy: JavaScriptReplyProxy? = null
+    private var subframeDarkInjectorRef: DarkReaderInjector? = null
     private var touchScrollGateHandler: ScriptHandler? = null
+    private var isolatedMediaHandler: ScriptHandler? = null
+    private var domFaviconHandler: ScriptHandler? = null
     private var mobileViewportHandler: ScriptHandler? = null
     private var wideViewportHandler: ScriptHandler? = null
     private var prepaintDarkHandler: ScriptHandler? = null
@@ -394,7 +425,7 @@ class BrowserSession(
         }
         configureSettings()
         if (forceMobileViewport) {
-            mobileViewportHandler = ScriptInjector.registerGlobalMobileViewportScript(webView)
+            mobileViewportHandler = ScriptInjector.registerGlobalMobileViewportScript(webView, isolatedWorld)
         }
         configureClients()
     }
@@ -441,6 +472,11 @@ class BrowserSession(
         if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             runCatching {
                 WebViewCompat.setProfile(webView, profileName)
+                if (profileName != DEFAULT_PROFILE_NAME) {
+                    (mutableContext.applicationContext as? app.overbay.swiftfox.SwiftfoxApp)
+                        ?.serviceWorkerAdblockHelper
+                        ?.installForProfile(profileName)
+                }
             }.onFailure { err ->
                 Log.w("BrowserSession", "Failed to bind WebView profile '$profileName': ${err.message}")
             }
@@ -625,7 +661,83 @@ class BrowserSession(
                     }
                 }
             }
-            touchScrollGateHandler = ScriptInjector.registerGlobalTouchScrollGateScript(webView)
+            touchScrollGateHandler = ScriptInjector.registerGlobalTouchScrollGateScript(webView, isolatedWorld)
+            isolatedMediaHandler = IsolatedWorldBridge.addDocumentStartScript(
+                webView = webView,
+                script = IsolatedWorldBridge.buildIsolatedMediaObserverScript(),
+                allowedOrigins = setOf("*"),
+                world = isolatedWorld
+            )
+            domFaviconHandler = IsolatedWorldBridge.addDocumentStartScript(
+                webView = webView,
+                script = IsolatedWorldBridge.buildDomFaviconObserverScript(),
+                allowedOrigins = setOf("*"),
+                world = isolatedWorld
+            )
+            IsolatedWorldBridge.registerIsolatedMessageListener(webView, isolatedWorld) { raw, _, isMainFrame, replyProxy ->
+                if (isDestroyed) return@registerIsolatedMessageListener
+                val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@registerIsolatedMessageListener
+                handleIsolatedChannelMessage(obj, isMainFrame, replyProxy)
+            }
+        }
+    }
+
+    private fun handleIsolatedChannelMessage(
+        obj: JSONObject,
+        isMainFrame: Boolean,
+        replyProxy: JavaScriptReplyProxy
+    ) {
+        when (obj.optString("channel")) {
+            "touchGateReady" -> if (isMainFrame) {
+                mainFrameIsolatedReplyProxy = replyProxy
+                webView.markDomTouchGateReady()
+            }
+            "touchGate" -> if (isMainFrame) {
+                mainFrameIsolatedReplyProxy = replyProxy
+                webView.updateDomTouchGate(obj.optBoolean("blocked", false))
+            }
+            "mediaIso" -> if (isMainFrame) {
+                mainFrameIsolatedReplyProxy = replyProxy
+                val isPlaying = obj.optBoolean("isPlaying", false)
+                val hasVideo = obj.optBoolean("hasVideo", false)
+                val title = obj.optString("title", "")
+                webView.isMediaCurrentlyPlaying = isPlaying
+                if (isBackgrounded) {
+                    val keepImportant = TabMemoryPolicy.shouldKeepRendererImportant(
+                        isBackgrounded = true,
+                        allowBackgroundPlayback = webView.allowBackgroundPlayback,
+                        isMediaPlaying = isPlaying
+                    )
+                    setRendererPriority(important = keepImportant)
+                    if (!keepImportant && !isPausedForBackground) {
+                        isPausedForBackground = true
+                        runCatching { webView.onPause() }
+                    }
+                }
+                callbackProxy.onMediaPlaybackStateChanged(tabId, isPlaying, hasVideo, title)
+            }
+            "subframeDarkRequest" -> if (!isMainFrame && isSubframeDarkRuntimeRegistered) {
+                val injector = subframeDarkInjectorRef ?: return
+                val bundle = injector.buildSubframeRuntimeScript()
+                if (bundle.isNotBlank()) {
+                    runCatching {
+                        replyProxy.executeJavaScript(bundle, NO_OP_JS_RECEIVER)
+                    }
+                }
+            }
+            "domFavicons" -> if (isMainFrame) {
+                val pageUrl = obj.optString("pageUrl", "")
+                val arr = obj.optJSONArray("urls") ?: return
+                val urls = buildList(arr.length()) {
+                    for (i in 0 until arr.length()) {
+                        val u = arr.optString(i, "")
+                        if (u.isNotBlank()) add(u)
+                    }
+                }
+                if (pageUrl.isNotBlank() && urls.isNotEmpty()) {
+                    callbackProxy.onDomFaviconsDiscovered(tabId, pageUrl, urls)
+                }
+            }
         }
     }
 
@@ -728,7 +840,7 @@ class BrowserSession(
             }
 
             "gm" -> {
-                if (token.isEmpty() || token != curTokens.gmToken) return
+                if (token.isEmpty() || (token != curTokens.gmToken && token != proactiveGmToken)) return
                 if (committedOrigin == null || msgOrigin != committedOrigin) return
                 when (obj.optString("action")) {
                     "setValue" -> callbackProxy.onUserscriptSetValue(
@@ -875,7 +987,7 @@ class BrowserSession(
         val wantsWideViewport = !forceMobileViewport &&
             (effectiveMode == SiteMode.DESKTOP || normalizedCustomUa == LINUX_DESKTOP_UA_PRESET)
         if (wantsWideViewport && wideViewportHandler == null) {
-            wideViewportHandler = ScriptInjector.registerGlobalWideViewportScript(webView)
+            wideViewportHandler = ScriptInjector.registerGlobalWideViewportScript(webView, world = isolatedWorld)
         } else if (!wantsWideViewport && wideViewportHandler != null) {
             runCatching { wideViewportHandler?.remove() }
             wideViewportHandler = null
@@ -1093,7 +1205,8 @@ class BrowserSession(
         prepaintDarkHandler = ScriptInjector.registerGlobalPrepaintDarkScript(
             webView = webView,
             previousHandler = prepaintDarkHandler,
-            script = script
+            script = script,
+            world = isolatedWorld
         )
     }
 
@@ -1105,14 +1218,20 @@ class BrowserSession(
 
     fun updateSubframeDarkReaderRuntime(enabled: Boolean, darkReaderInjector: DarkReaderInjector) {
         if (isDestroyed) return
+        subframeDarkInjectorRef = darkReaderInjector
         if (enabled == isSubframeDarkRuntimeRegistered) return
         if (enabled) {
-            val script = darkReaderInjector.buildSubframeRuntimeScript()
+            val script = if (isolatedWorld != null) {
+                IsolatedWorldBridge.buildSubframeDarkStubScript()
+            } else {
+                darkReaderInjector.buildSubframeRuntimeScript()
+            }
             if (script.isBlank()) return
             subframeDarkRuntimeHandler = ScriptInjector.registerGlobalPrepaintDarkScript(
                 webView = webView,
                 previousHandler = subframeDarkRuntimeHandler,
-                script = script
+                script = script,
+                world = isolatedWorld
             )
             isSubframeDarkRuntimeRegistered = subframeDarkRuntimeHandler != null
         } else {
@@ -1129,6 +1248,7 @@ class BrowserSession(
     fun updateDocumentStartScripts(
         origin: String,
         cosmeticCss: String,
+        cosmeticScriptletJs: String = "",
         zappedCss: String,
         gmShimInitJs: String,
         documentStartUserscriptSnippets: List<String>
@@ -1139,12 +1259,29 @@ class BrowserSession(
             previousHandlers = documentStartHandlers,
             origin = origin,
             cosmeticCss = cosmeticCss,
+            cosmeticScriptletJs = cosmeticScriptletJs,
+            cosmeticKey = tokens.cosmeticKey,
             zappedCss = zappedCss,
             gmShimInitJs = gmShimInitJs,
             documentStartUserscriptSnippets = documentStartUserscriptSnippets
         )
         documentStartHandlers.clear()
         documentStartHandlers.addAll(newHandlers)
+    }
+
+    fun updateProactiveDocumentStartUserscripts(
+        gmShimInitJs: String,
+        documentStartSnippets: List<String>
+    ) {
+        if (isDestroyed) return
+        val newHandlers = ScriptInjector.registerProactiveDocumentStartUserscripts(
+            webView = webView,
+            previousHandlers = proactiveUserscriptHandlers,
+            gmShimInitJs = gmShimInitJs,
+            documentStartSnippets = documentStartSnippets
+        )
+        proactiveUserscriptHandlers.clear()
+        proactiveUserscriptHandlers.addAll(newHandlers)
     }
 
     fun evaluateJavascript(script: String, onResult: ((String?) -> Unit)? = null) {
@@ -1201,6 +1338,14 @@ class BrowserSession(
         if (!pause) {
             // Wake background-paused WebViews so Chromium executes e.play() and media timers run
             resumeIfActive()
+        }
+        val proxy = mainFrameIsolatedReplyProxy
+        if (proxy != null && isolatedWorld != null) {
+            val dispatched = runCatching {
+                proxy.executeJavaScript("window.__sfControlMedia && window.__sfControlMedia($pause);", NO_OP_JS_RECEIVER)
+                true
+            }.getOrDefault(false)
+            if (dispatched) return
         }
         val js = if (pause) {
             "document.querySelectorAll('audio,video').forEach(function(e){ try { e.pause(); } catch(err){} });"
@@ -1265,10 +1410,19 @@ class BrowserSession(
         webView.onDomPullToRefreshBlocked = null
         runCatching { touchScrollGateHandler?.remove() }
         touchScrollGateHandler = null
+        runCatching { isolatedMediaHandler?.remove() }
+        isolatedMediaHandler = null
+        runCatching { domFaviconHandler?.remove() }
+        domFaviconHandler = null
         runCatching { mobileViewportHandler?.remove() }
         mobileViewportHandler = null
         runCatching { wideViewportHandler?.remove() }
         wideViewportHandler = null
+        proactiveUserscriptHandlers.forEach { runCatching { it.remove() } }
+        proactiveUserscriptHandlers.clear()
+        mainFrameIsolatedReplyProxy = null
+        subframeDarkInjectorRef = null
+        IsolatedWorldBridge.removeIsolatedMessageListener(webView, isolatedWorld)
         webViewClient.cancelPendingPrompts()
         chromeClient.clearSuppressedJsDialogs()
         clearDocumentStartScripts()
@@ -1312,6 +1466,7 @@ class BrowserSession(
         private const val MAX_CACHED_ORIGINS_PER_TAB = 16
         private const val MAX_SAVED_STATE_BYTES = 1024 * 1024
         private const val FALLBACK_DESKTOP_CHROME_MAJOR = "136"
+        private val NO_OP_JS_RECEIVER = WebViewOutcomeReceiver<String, JavaScriptExecutionException> { }
         private val CHROME_VERSION_REGEX = Regex("""\bChrome/(\d+)((?:\.\d+)*)""")
         private val WEBVIEW_WV_TOKEN_REGEX = Regex(""";\s*wv\b""", RegexOption.IGNORE_CASE)
         private val WEBVIEW_VERSION_TOKEN_REGEX = Regex("""\bVersion/\d+(?:\.\d+)*\s+""", RegexOption.IGNORE_CASE)

@@ -410,15 +410,18 @@ internal fun BrowserViewModel.scheduleSpaNavigationRefresh(tabId: String, url: S
         val state = _uiState.value
         val tabIsPrivate = state.tabs.firstOrNull { it.id == tabId }?.isPrivate ?: session.isPrivate
         val tokens = session.tokens
-        val (rawDocEnd, rawDocIdle) = withContext(Dispatchers.IO) {
+        val (rawDocStart, rawDocEnd, rawDocIdle) = withContext(Dispatchers.IO) {
             if (state.settings.userscriptsEnabled) {
-                app.userscriptRepository.matchingScriptsFor(url, UserscriptRunAt.DOCUMENT_END) to
+                Triple(
+                    app.userscriptRepository.matchingScriptsFor(url, UserscriptRunAt.DOCUMENT_START),
+                    app.userscriptRepository.matchingScriptsFor(url, UserscriptRunAt.DOCUMENT_END),
                     app.userscriptRepository.matchingScriptsFor(url, UserscriptRunAt.DOCUMENT_IDLE)
+                )
             } else {
-                emptyList<Pair<UserscriptEntity, Map<String, String>>>() to
-                    emptyList()
+                Triple(emptyList(), emptyList(), emptyList())
             }
         }
+        val docStart = if (tabIsPrivate) mergePrivateUserscriptStorage(rawDocStart) else rawDocStart
         val docEnd = if (tabIsPrivate) mergePrivateUserscriptStorage(rawDocEnd) else rawDocEnd
         val docIdle = if (tabIsPrivate) mergePrivateUserscriptStorage(rawDocIdle) else rawDocIdle
         if (session.isDestroyed) return@launch
@@ -426,9 +429,15 @@ internal fun BrowserViewModel.scheduleSpaNavigationRefresh(tabId: String, url: S
         if (liveUrl.isNotBlank() && liveUrl != url) {
             return@launch
         }
-        if (docEnd.isNotEmpty() || docIdle.isNotEmpty()) {
+        if (docStart.isNotEmpty() || docEnd.isNotEmpty() || docIdle.isNotEmpty()) {
             val shimJs = app.userscriptBridge.buildShimInitScript(tokens.gmToken, tokens.gmKey)
             if (shimJs.isNotBlank()) session.evaluateJavascript(shimJs)
+            app.userscriptBridge.buildPerScriptSnippets(
+                scriptsWithStorage = docStart,
+                runAt = UserscriptRunAt.DOCUMENT_START,
+                bridgeToken = tokens.gmToken,
+                runtimeKey = tokens.gmKey
+            ).forEach { session.evaluateJavascript(it) }
             app.userscriptBridge.buildPerScriptSnippets(
                 scriptsWithStorage = docEnd,
                 runAt = UserscriptRunAt.DOCUMENT_END,

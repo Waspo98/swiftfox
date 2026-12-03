@@ -577,4 +577,20 @@ class AdblockEngineTest {
             )
         )
     }
+
+    @Test
+    fun surrogateResponseDecodesBase64DataUriAndFallsBackWhenNull() {
+        val b64 = java.util.Base64.getEncoder().encodeToString("window.ga=function(){};".toByteArray())
+        val decoded = app.overbay.swiftfox.engine.SwiftfoxWebViewClient.decodeSurrogateDataUri(
+            "data:application/javascript;base64,$b64"
+        )!!
+        assertEquals("application/javascript", decoded.mimeType)
+        assertEquals("UTF-8", decoded.encoding)
+        assertEquals("window.ga=function(){};", decoded.bytes.decodeToString())
+
+        assertEquals(
+            null,
+            app.overbay.swiftfox.engine.SwiftfoxWebViewClient.decodeSurrogateDataUri(null)
+        )
+    }
 }

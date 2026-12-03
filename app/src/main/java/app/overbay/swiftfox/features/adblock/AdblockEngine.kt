@@ -187,20 +187,35 @@ class AdblockEngine private constructor(
         resourceType: String,
         globalEnabled: Boolean,
         siteDisabled: Boolean
-    ): Boolean {
-        if (!globalEnabled || siteDisabled) return false
-        val matcher = activeMatcher ?: return false
-        if (!isHttpOrHttps(requestUrl)) return false
+    ): Boolean = checkNetworkRequest(
+        requestUrl = requestUrl,
+        pageUrl = pageUrl,
+        resourceType = resourceType,
+        globalEnabled = globalEnabled,
+        siteDisabled = siteDisabled
+    ).blocked
+
+    fun checkNetworkRequest(
+        requestUrl: String,
+        pageUrl: String,
+        resourceType: String,
+        globalEnabled: Boolean,
+        siteDisabled: Boolean
+    ): NetworkBlockResult {
+        if (!globalEnabled || siteDisabled) return NetworkBlockResult.ALLOWED
+        val matcher = activeMatcher ?: return NetworkBlockResult.ALLOWED
+        if (!isHttpOrHttps(requestUrl)) return NetworkBlockResult.ALLOWED
 
         val reqHost = OmniboxEngine.extractHost(requestUrl).trim('[', ']')
-        if (reqHost.isBlank() || OmniboxEngine.isLocalHostOrLan(reqHost)) return false
+        if (reqHost.isBlank() || OmniboxEngine.isLocalHostOrLan(reqHost)) return NetworkBlockResult.ALLOWED
 
         val typeCode = NativeAdblockBridge.codeForRequestType(resourceType)
-        val first = matcher.checkNetworkRequestTriState(requestUrl, pageUrl, resourceType, typeCode)
-        if (first >= 0) return first == 1
-        if (closed.get()) return false
-        val retryMatcher = activeMatcher ?: return false
-        return retryMatcher.checkNetworkRequestTriState(requestUrl, pageUrl, resourceType, typeCode) == 1
+        val first = matcher.checkNetworkRequestDetailed(requestUrl, pageUrl, resourceType, typeCode)
+        if (first != null) return first
+        if (closed.get()) return NetworkBlockResult.ALLOWED
+        val retryMatcher = activeMatcher ?: return NetworkBlockResult.ALLOWED
+        return retryMatcher.checkNetworkRequestDetailed(requestUrl, pageUrl, resourceType, typeCode)
+            ?: NetworkBlockResult.ALLOWED
     }
 
     fun cosmeticForUrl(

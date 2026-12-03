@@ -50,7 +50,9 @@ import app.overbay.swiftfox.features.omnibox.OmniboxEngine
 import app.overbay.swiftfox.features.omnibox.OmniboxSearchScope
 import app.overbay.swiftfox.features.webapps.PageInstallCandidate
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -381,6 +383,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setUserscriptsEnabled(enabled: Boolean) = viewModelScope.launch {
         prefs.setUserscriptsEnabled(enabled)
         pool.clearAllDocumentStartScripts()
+        syncProactiveDocumentStartUserscripts(enabledOverride = enabled)
+    }
+
+    internal fun syncProactiveDocumentStartUserscripts(enabledOverride: Boolean? = null) {
+        viewModelScope.launch {
+            val enabled = enabledOverride ?: _uiState.value.settings.userscriptsEnabled
+            val scripts = if (enabled) {
+                withContext(Dispatchers.IO) {
+                    app.userscriptRepository.allDocumentStartScriptsWithStorage()
+                }
+            } else {
+                emptyList()
+            }
+            pool.updateAllProactiveDocumentStartUserscripts(
+                enabled = enabled,
+                scriptsWithStorage = scripts,
+                userscriptBridge = app.userscriptBridge
+            )
+        }
     }
 
     fun setReaderFontFamily(family: ReaderFontFamily) = viewModelScope.launch { prefs.setReaderFontFamily(family) }

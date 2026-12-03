@@ -52,6 +52,14 @@ object NativeAdblockBridge {
     ): Boolean
 
     @JvmStatic
+    external fun nativeCheckNetworkRequestDetailed(
+        handle: Long,
+        url: String,
+        sourceUrl: String,
+        requestTypeCode: Int
+    ): String?
+
+    @JvmStatic
     external fun nativeCosmeticForUrl(handle: Long, url: String): String?
 
     @JvmStatic

@@ -250,6 +250,13 @@ class UserscriptRepository internal constructor(
         return attachBatchedStorage(matched.map { it.entity })
     }
 
+    suspend fun allDocumentStartScriptsWithStorage(): List<Pair<UserscriptEntity, Map<String, String>>> {
+        val enabledScripts = getCompiledEnabledScripts()
+            .filter { it.runAt == UserscriptRunAt.DOCUMENT_START }
+        if (enabledScripts.isEmpty()) return emptyList()
+        return attachBatchedStorage(enabledScripts.map { it.entity })
+    }
+
     private suspend fun attachBatchedStorage(
         scripts: List<UserscriptEntity>
     ): List<Pair<UserscriptEntity, Map<String, String>>> {

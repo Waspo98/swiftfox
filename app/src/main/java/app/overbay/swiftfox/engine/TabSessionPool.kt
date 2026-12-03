@@ -501,6 +501,30 @@ class TabSessionPool(
         snapshot.forEach { it.clearDocumentStartScripts() }
     }
 
+    fun updateAllProactiveDocumentStartUserscripts(
+        enabled: Boolean,
+        scriptsWithStorage: List<Pair<app.overbay.swiftfox.data.db.UserscriptEntity, Map<String, String>>>,
+        userscriptBridge: app.overbay.swiftfox.features.userscripts.UserscriptBridge
+    ) {
+        val snapshot = synchronized(lock) { warmSessions.values.toList() }
+        snapshot.forEach { session ->
+            if (!enabled || scriptsWithStorage.isEmpty()) {
+                session.updateProactiveDocumentStartUserscripts("", emptyList())
+            } else {
+                val merged = scriptsWithStorage
+                val gmShim = userscriptBridge.buildShimInitScript(session.proactiveGmToken, session.proactiveGmKey)
+                val snippets = userscriptBridge.buildPerScriptSnippets(
+                    scriptsWithStorage = merged,
+                    runAt = app.overbay.swiftfox.features.userscripts.UserscriptRunAt.DOCUMENT_START,
+                    bridgeToken = session.proactiveGmToken,
+                    runtimeKey = session.proactiveGmKey,
+                    includeUrlGuard = true
+                )
+                session.updateProactiveDocumentStartUserscripts(gmShim, snippets)
+            }
+        }
+    }
+
     fun updateAllGlobalPrepaintDarkScripts(
         normalScript: String,
         privateScript: String,

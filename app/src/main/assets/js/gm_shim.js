@@ -92,10 +92,28 @@
     }
 
     const text = typeof payload.responseText === 'string' ? payload.responseText : '';
+    const base64 = typeof payload.responseBase64 === 'string' ? payload.responseBase64 : '';
     let parsedResponse = text;
     if (entry.responseType === 'json') {
       try {
         parsedResponse = text ? nativeJsonParse(text) : null;
+      } catch (_e) {
+        parsedResponse = null;
+      }
+    } else if (entry.responseType === 'arraybuffer' || entry.responseType === 'blob') {
+      try {
+        const binStr = atob(base64);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) {
+          bytes[i] = binStr.charCodeAt(i);
+        }
+        if (entry.responseType === 'blob' && typeof Blob === 'function') {
+          parsedResponse = new Blob([bytes], {
+            type: typeof payload.contentType === 'string' ? payload.contentType : 'application/octet-stream'
+          });
+        } else {
+          parsedResponse = bytes.buffer;
+        }
       } catch (_e) {
         parsedResponse = null;
       }
@@ -179,9 +197,20 @@
     };
 
     function implAddStyle(css) {
+      const cssText = css == null ? '' : String(css);
+      try {
+        if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document) {
+          const sheet = new CSSStyleSheet();
+          if (typeof sheet.replaceSync === 'function') {
+            sheet.replaceSync(cssText);
+            document.adoptedStyleSheets = document.adoptedStyleSheets.concat([sheet]);
+            return sheet;
+          }
+        }
+      } catch (_e) {}
       const style = document.createElement('style');
       style.setAttribute('data-swiftfox-style', '1');
-      style.textContent = css == null ? '' : String(css);
+      style.textContent = cssText;
       const target = document.head || document.documentElement;
       if (target) {
         target.appendChild(style);
@@ -258,11 +287,34 @@
       };
       pendingXhr[reqId] = entry;
 
+      const reqHeaders = opts.headers && typeof opts.headers === 'object' ? nativeObjectAssign({}, opts.headers) : {};
+      let serializedData = null;
+      if (opts.data !== undefined && opts.data !== null) {
+        if (typeof URLSearchParams === 'function' && opts.data instanceof URLSearchParams) {
+          serializedData = opts.data.toString();
+          if (!reqHeaders['Content-Type'] && !reqHeaders['content-type']) {
+            reqHeaders['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+          }
+        } else if (typeof FormData === 'function' && opts.data instanceof FormData) {
+          const params = new URLSearchParams();
+          opts.data.forEach(function (val, key) {
+            if (typeof val === 'string') params.append(key, val);
+          });
+          serializedData = params.toString();
+          if (!reqHeaders['Content-Type'] && !reqHeaders['content-type']) {
+            reqHeaders['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+          }
+        } else {
+          serializedData = String(opts.data);
+        }
+      }
       const payload = {
         method: opts.method ? String(opts.method).toUpperCase() : 'GET',
         url: opts.url ? String(opts.url) : '',
-        headers: opts.headers && typeof opts.headers === 'object' ? opts.headers : {},
-        data: opts.data !== undefined && opts.data !== null ? String(opts.data) : null,
+        headers: reqHeaders,
+        data: serializedData,
+        responseType: entry.responseType,
+        anonymous: !!opts.anonymous,
         timeout: typeof opts.timeout === 'number' ? opts.timeout : 15000
       };
 

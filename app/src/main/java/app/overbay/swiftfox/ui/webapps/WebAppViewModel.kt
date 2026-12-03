@@ -222,24 +222,33 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
             pageUrl: String,
             cachedPageHost: String,
             headers: Map<String, String>
-        ): Boolean {
+        ): Boolean = checkNetworkRequest(tabId, isPrivate, requestUrl, pageUrl, cachedPageHost, headers).blocked
+
+        override fun checkNetworkRequest(
+            tabId: String,
+            isPrivate: Boolean,
+            requestUrl: String,
+            pageUrl: String,
+            cachedPageHost: String,
+            headers: Map<String, String>
+        ): app.overbay.swiftfox.features.adblock.NetworkBlockResult {
             val state = _uiState.value
             val siteDisabled = cachedPageHost.isNotEmpty() &&
                 state.siteOverrides[cachedPageHost]?.adblockDisabled == true
-            val blocked = coordinator.shouldBlockNetworkRequest(
+            val result = coordinator.checkNetworkRequest(
                 requestUrl = requestUrl,
                 pageUrl = pageUrl,
                 headers = headers,
                 globalEnabled = state.settings.adblockEnabled,
                 siteDisabled = siteDisabled
             )
-            if (blocked && tabId == MAIN_TAB_ID) {
+            if (result.blocked && tabId == MAIN_TAB_ID) {
                 val count = blockedCounter.incrementAndGet()
                 if (count == 1 || count % 5 == 0 || state.isControlsSheetOpen) {
                     _uiState.update { it.copy(blockedCount = count) }
                 }
             }
-            return blocked
+            return result
         }
 
         override fun onPageStarted(tabId: String, url: String, canGoBack: Boolean, canGoForward: Boolean) {
@@ -340,6 +349,7 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
                     session.updateDocumentStartScripts(
                         origin = expectedOrigin,
                         cosmeticCss = payload.cosmetic.css,
+                        cosmeticScriptletJs = payload.cosmetic.injectedScript,
                         zappedCss = payload.zappedCss,
                         gmShimInitJs = payload.gmShimInitJs,
                         documentStartUserscriptSnippets = payload.docStartSnippets

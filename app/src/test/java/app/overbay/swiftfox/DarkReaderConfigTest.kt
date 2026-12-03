@@ -395,4 +395,21 @@ class DarkReaderConfigTest {
         assertTrue(mainFactory.contains("(rk,bt,createAmoled,ensureDarkReader);"))
         assertTrue(bridgeJs.contains("function resolveDarkReader(allowLazyInit)"))
     }
+
+    @Test
+    fun subframeDarkStubChecksDenylistBeforeRequestingRuntimeAndProbeDetectsNativeDark() {
+        val stub = app.overbay.swiftfox.engine.IsolatedWorldBridge.buildSubframeDarkStubScript()
+        val denyIdx = stub.indexOf("challenges.cloudflare.com")
+        val postIdx = stub.indexOf("subframeDarkRequest")
+        assertTrue(denyIdx in 0 until postIdx)
+
+        val prepaint = ScriptInjector.buildGlobalPrepaintDarkScript(
+            GlobalPrepaintDarkConfig(amoled = false, globalEnabled = true)
+        )
+        assertTrue(prepaint.contains("challenges.cloudflare.com"))
+
+        val probe = DarkReaderInjector(null).buildNativeDarkProbeScript()
+        assertTrue(probe.contains("color-scheme"))
+        assertTrue(probe.contains("return 'native'"))
+    }
 }

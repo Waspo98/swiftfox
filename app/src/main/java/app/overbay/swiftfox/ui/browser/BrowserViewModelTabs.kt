@@ -77,6 +77,7 @@ internal fun BrowserViewModel.ensureSessionImpl(tab: BrowserTabUi, context: Cont
         session.webViewClient.registerProgrammaticHttpsUpgrade(upgraded, originalHttp)
     }
     if (!existed && !tab.isStartPage && !tab.isPopupWindow && session.webView.url.isNullOrBlank()) {
+        syncProactiveDocumentStartUserscripts()
         val target = resolveHttpsOnlyForProgrammaticLoad(tab.id, tab.url, session)
         session.loadUrl(target)
     }

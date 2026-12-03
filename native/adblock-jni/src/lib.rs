@@ -50,6 +50,17 @@ fn make_js_resource(name: &str, aliases: &[&str], code: &str) -> Resource {
     }
 }
 
+fn make_raw_resource(name: &str, aliases: &[&str], mime: MimeType, bytes: &[u8]) -> Resource {
+    Resource {
+        name: name.to_string(),
+        aliases: aliases.iter().map(|s| (*s).to_string()).collect(),
+        kind: ResourceType::Mime(mime),
+        content: BASE64_STANDARD.encode(bytes),
+        dependencies: Vec::new(),
+        permission: PermissionMask::default(),
+    }
+}
+
 fn default_scriptlet_resources() -> Vec<Resource> {
     vec![
         make_js_resource(
@@ -313,6 +324,36 @@ fn default_scriptlet_resources() -> Vec<Resource> {
         document.addEventListener('DOMContentLoaded', sweep, { once: true });
     }
 }"#,
+        ),
+        make_raw_resource("noop.css", &["noopcss"], MimeType::TextCss, b""),
+        make_raw_resource("noop.html", &["noopframe"], MimeType::TextHtml, b"<!DOCTYPE html><html></html>"),
+        make_raw_resource("noop.txt", &["nooptext"], MimeType::TextPlain, b""),
+        make_raw_resource(
+            "1x1.gif",
+            &["1x1-transparent.gif"],
+            MimeType::ImageGif,
+            b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;",
+        ),
+        make_raw_resource(
+            "2x2.png",
+            &["2x2-transparent.png", "3x2.png", "32x32.png"],
+            MimeType::ImagePng,
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x02\x00\x00\x00\x02\x08\x06\x00\x00\x00\x72\xb6\x0d\x24\x00\x00\x00\x0cIDATx\x9cc`\x00\x02\x00\x00\x05\x00\x01\x0d\x0a\x2d\xb4\x00\x00\x00\x00IEND\xaeB`\x82",
+        ),
+        make_js_resource(
+            "google-analytics_analytics.js",
+            &["ubo-google-analytics_analytics.js", "analytics.js"],
+            r#"(function(){var noop=function(){};var Tracker=function(){};Tracker.prototype.get=noop;Tracker.prototype.set=noop;Tracker.prototype.send=noop;var ga=function(){var len=arguments.length;if(len===0)return;var last=arguments[len-1];if(typeof last==='function')try{last();}catch(_){}if(last&&typeof last==='object'&&typeof last.hitCallback==='function')try{last.hitCallback();}catch(_){}};ga.create=function(){return new Tracker();};ga.getByName=function(){return new Tracker();};ga.getAll=function(){return [];};ga.remove=noop;ga.loaded=true;window[window.GoogleAnalyticsObject||'ga']=ga;})();"#,
+        ),
+        make_js_resource(
+            "googletagmanager_gtm.js",
+            &["ubo-googletagmanager_gtm.js", "gtm.js"],
+            r#"(function(){var noop=function(){};var dl=window.dataLayer=window.dataLayer||[];if(dl&&typeof dl.push==='function'){var orig=dl.push.bind(dl);dl.push=function(o){if(o&&typeof o.eventCallback==='function')try{setTimeout(o.eventCallback,1);}catch(_){}return orig(o);};}window.google_tag_manager=window.google_tag_manager||{};})();"#,
+        ),
+        make_js_resource(
+            "googlesyndication_adsbygoogle.js",
+            &["ubo-googlesyndication_adsbygoogle.js", "adsbygoogle.js"],
+            r#"(function(){window.adsbygoogle=window.adsbygoogle||{loaded:true,push:function(o){try{if(o&&typeof o.callback==='function')o.callback();}catch(_){}}};})();"#,
         ),
     ]
 }
@@ -585,6 +626,50 @@ pub extern "system" fn Java_app_overbay_swiftfox_features_adblock_NativeAdblockB
         }
     }))
     .unwrap_or(JNI_FALSE)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_overbay_swiftfox_features_adblock_NativeAdblockBridge_nativeCheckNetworkRequestDetailed(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    url: JString,
+    source_url: JString,
+    request_type_code: jint,
+) -> jstring {
+    if handle == 0 {
+        return ptr::null_mut();
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let url_jstr = match env.get_string(&url) {
+            Ok(s) => s,
+            Err(_) => return ptr::null_mut(),
+        };
+        let source_jstr = match env.get_string(&source_url) {
+            Ok(s) => s,
+            Err(_) => return ptr::null_mut(),
+        };
+        let url_cow: Cow<str> = (&url_jstr).into();
+        let source_cow: Cow<str> = (&source_jstr).into();
+        let req_type = request_type_from_code(request_type_code);
+
+        let request = match Request::new(&url_cow, &source_cow, req_type) {
+            Ok(r) => r,
+            Err(_) => return ptr::null_mut(),
+        };
+
+        let engine = unsafe { &*(handle as *const Engine) };
+        let res = engine.check_network_request(&request);
+        if !res.matched {
+            return ptr::null_mut();
+        }
+        let payload = res.redirect.as_deref().unwrap_or("");
+        match env.new_string(payload) {
+            Ok(s) => s.into_raw(),
+            Err(_) => ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(ptr::null_mut())
 }
 
 #[no_mangle]

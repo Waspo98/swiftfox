@@ -1,6 +1,7 @@
 package app.overbay.swiftfox.engine
 
 import android.webkit.WebView
+import androidx.webkit.JavaScriptExecutionWorld
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -293,6 +294,26 @@ object ScriptInjector {
         val globalEnabledLit = if (config.globalEnabled) "true" else "false"
         val subframeBranch = """
             if (window !== window.top) {
+                var sfHost = '';
+                var sfPath = '';
+                try {
+                    sfHost = (window.location && window.location.hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/^www\./, '');
+                    sfPath = (window.location && window.location.pathname || '').toLowerCase();
+                } catch (e) {}
+                if (sfHost && (
+                    sfHost === 'challenges.cloudflare.com' ||
+                    sfHost === 'hcaptcha.com' || sfHost.slice(-13) === '.hcaptcha.com' ||
+                    sfHost === 'recaptcha.net' || sfHost.slice(-14) === '.recaptcha.net' ||
+                    sfHost === 'arkoselabs.com' || sfHost.slice(-15) === '.arkoselabs.com' ||
+                    sfHost === 'funcaptcha.com' || sfHost.slice(-15) === '.funcaptcha.com' ||
+                    ((sfHost === 'google.com' || sfHost === 'gstatic.com') && sfPath.indexOf('/recaptcha') === 0) ||
+                    sfHost === 'js.stripe.com' || sfHost === 'hooks.stripe.com' || sfHost === 'checkout.stripe.com' ||
+                    sfHost === 'paypal.com' || sfHost.slice(-11) === '.paypal.com' ||
+                    sfHost === 'braintreegateway.com' || sfHost.slice(-21) === '.braintreegateway.com' ||
+                    sfHost === 'pay.google.com' || sfHost === 'applepay.cdn-apple.com'
+                )) {
+                    return;
+                }
                 var topHost = '';
                 try {
                     if (window.location && window.location.ancestorOrigins && window.location.ancestorOrigins.length > 0) {
@@ -398,15 +419,16 @@ object ScriptInjector {
     fun registerGlobalPrepaintDarkScript(
         webView: WebView,
         previousHandler: ScriptHandler?,
-        script: String
+        script: String,
+        world: JavaScriptExecutionWorld? = null
     ): ScriptHandler? {
         runCatching { previousHandler?.remove() }
-        if (script.isBlank() || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            return null
-        }
-        return runCatching {
-            WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
-        }.getOrNull()
+        return IsolatedWorldBridge.addDocumentStartScript(
+            webView = webView,
+            script = script,
+            allowedOrigins = setOf("*"),
+            world = world
+        )
     }
 
     /**
@@ -429,7 +451,7 @@ object ScriptInjector {
             var blockedSentForTouch = false;
             var boundPostMessage = (function() {
                 try {
-                    var ch = window.SwiftfoxNativeChannel;
+                    var ch = window.${IsolatedWorldBridge.ISOLATED_CHANNEL_NAME} || window.SwiftfoxNativeChannel;
                     if (ch && typeof ch.postMessage === 'function') {
                         return ch.postMessage.bind(ch);
                     }
@@ -440,7 +462,7 @@ object ScriptInjector {
             function postChannel(payload) {
                 try {
                     if (!boundPostMessage) {
-                        var ch = window.SwiftfoxNativeChannel;
+                        var ch = window.${IsolatedWorldBridge.ISOLATED_CHANNEL_NAME} || window.SwiftfoxNativeChannel;
                         if (ch && typeof ch.postMessage === 'function') {
                             boundPostMessage = ch.postMessage.bind(ch);
                         }
@@ -613,14 +635,15 @@ object ScriptInjector {
         })();
     """.trimIndent()
 
-    fun registerGlobalTouchScrollGateScript(webView: WebView): ScriptHandler? {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            return null
-        }
-        return runCatching {
-            WebViewCompat.addDocumentStartJavaScript(webView, buildTouchScrollGateScript(), setOf("*"))
-        }.getOrNull()
-    }
+    fun registerGlobalTouchScrollGateScript(
+        webView: WebView,
+        world: JavaScriptExecutionWorld? = null
+    ): ScriptHandler? = IsolatedWorldBridge.addDocumentStartScript(
+        webView = webView,
+        script = buildTouchScrollGateScript(),
+        allowedOrigins = setOf("*"),
+        world = world
+    )
 
     /**
      * Ensures standalone PWAs report the device's CSS width (`width=device-width`) rather than
@@ -738,14 +761,15 @@ object ScriptInjector {
         })();
     """.trimIndent()
 
-    fun registerGlobalMobileViewportScript(webView: WebView): ScriptHandler? {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            return null
-        }
-        return runCatching {
-            WebViewCompat.addDocumentStartJavaScript(webView, buildEnsureMobileViewportScript(), setOf("*"))
-        }.getOrNull()
-    }
+    fun registerGlobalMobileViewportScript(
+        webView: WebView,
+        world: JavaScriptExecutionWorld? = null
+    ): ScriptHandler? = IsolatedWorldBridge.addDocumentStartScript(
+        webView = webView,
+        script = buildEnsureMobileViewportScript(),
+        allowedOrigins = setOf("*"),
+        world = world
+    )
 
     /**
      * Reports a wide CSS layout viewport (`width=targetWidthPx`, default `1120`) in Desktop mode
@@ -851,24 +875,24 @@ object ScriptInjector {
         })();
     """.trimIndent()
 
-    fun registerGlobalWideViewportScript(webView: WebView, targetWidthPx: Int = 1120): ScriptHandler? {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            return null
-        }
-        return runCatching {
-            WebViewCompat.addDocumentStartJavaScript(
-                webView,
-                buildEnsureWideViewportScript(targetWidthPx),
-                setOf("*")
-            )
-        }.getOrNull()
-    }
+    fun registerGlobalWideViewportScript(
+        webView: WebView,
+        targetWidthPx: Int = 1120,
+        world: JavaScriptExecutionWorld? = null
+    ): ScriptHandler? = IsolatedWorldBridge.addDocumentStartScript(
+        webView = webView,
+        script = buildEnsureWideViewportScript(targetWidthPx),
+        allowedOrigins = setOf("*"),
+        world = world
+    )
 
     fun registerDocumentStartScripts(
         webView: WebView,
         previousHandlers: List<ScriptHandler>,
         origin: String,
         cosmeticCss: String,
+        cosmeticScriptletJs: String = "",
+        cosmeticKey: String = "",
         zappedCss: String,
         gmShimInitJs: String,
         documentStartUserscriptSnippets: List<String>
@@ -907,6 +931,14 @@ object ScriptInjector {
         if (cssBlock.isNotBlank()) {
             registerGuarded(cssBlock)
         }
+        if (cosmeticScriptletJs.isNotBlank()) {
+            val scriptletBlock = if (cosmeticKey.isNotBlank()) {
+                buildCosmeticScriptletScript(cosmeticScriptletJs, cosmeticKey)
+            } else {
+                cosmeticScriptletJs
+            }
+            registerGuarded(scriptletBlock)
+        }
 
         if (documentStartUserscriptSnippets.isNotEmpty()) {
             if (gmShimInitJs.isNotBlank()) {
@@ -918,6 +950,39 @@ object ScriptInjector {
             }
         }
 
+        return handlers
+    }
+
+    /**
+     * Proactively registers enabled `@run-at document-start` userscripts across `*` origins
+     * (guarded by each script's compiled URL matcher) so they execute at true document-start
+     * even on the very first visit to an origin.
+     */
+    fun registerProactiveDocumentStartUserscripts(
+        webView: WebView,
+        previousHandlers: List<ScriptHandler>,
+        gmShimInitJs: String,
+        documentStartSnippets: List<String>
+    ): List<ScriptHandler> {
+        previousHandlers.forEach { runCatching { it.remove() } }
+        if (documentStartSnippets.isEmpty() ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        ) {
+            return emptyList()
+        }
+        val handlers = mutableListOf<ScriptHandler>()
+        if (gmShimInitJs.isNotBlank()) {
+            runCatching {
+                WebViewCompat.addDocumentStartJavaScript(webView, gmShimInitJs, setOf("*"))
+            }.getOrNull()?.let { handlers.add(it) }
+        }
+        documentStartSnippets.forEach { snippet ->
+            if (snippet.isNotBlank()) {
+                runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(webView, snippet, setOf("*"))
+                }.getOrNull()?.let { handlers.add(it) }
+            }
+        }
         return handlers
     }
 
@@ -1006,14 +1071,29 @@ object ScriptInjector {
             if (isDestroyed()) return@evaluateJavascript
             if (result?.trim() == "\"ok\"") return@evaluateJavascript
             if (extractOrigin(webView.url.orEmpty()) != originAtCall) return@evaluateJavascript
-            val guarded = darkReaderInjector.buildApplyScript(
-                state = darkState,
-                bridgeToken = tokens.darkReaderToken,
-                runtimeKey = tokens.darkReaderKey,
-                expectedOrigin = originAtCall
-            )
-            if (guarded.isNotEmpty()) {
-                webView.evaluateJavascript(guarded, null)
+            val applyFull = {
+                val guarded = darkReaderInjector.buildApplyScript(
+                    state = darkState,
+                    bridgeToken = tokens.darkReaderToken,
+                    runtimeKey = tokens.darkReaderKey,
+                    expectedOrigin = originAtCall
+                )
+                if (guarded.isNotEmpty()) {
+                    webView.evaluateJavascript(guarded, null)
+                }
+            }
+            if (darkState.skipNativeDark && !darkState.isSiteOverride) {
+                webView.evaluateJavascript(darkReaderInjector.buildNativeDarkProbeScript()) { probe ->
+                    if (isDestroyed()) return@evaluateJavascript
+                    if (probe?.trim() == "\"native\"") {
+                        return@evaluateJavascript
+                    }
+                    if (extractOrigin(webView.url.orEmpty()) == originAtCall) {
+                        applyFull()
+                    }
+                }
+            } else {
+                applyFull()
             }
         }
     }

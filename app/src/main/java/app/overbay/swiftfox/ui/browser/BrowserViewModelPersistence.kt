@@ -351,6 +351,7 @@ internal fun BrowserViewModel.observePersistence() {
     }
 
     viewModelScope.launch {
+        prefs.migrateLegacyUnfoldedDesktopDefaultIfNeeded()
         val currentSettings = prefs.settingsFlow.first()
         if (!currentSettings.hasClearedLegacyWebDarkOverrides) {
             val cleanupGen = siteOverrideWrites.beginWrite()

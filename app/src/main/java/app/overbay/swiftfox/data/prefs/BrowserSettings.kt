@@ -242,7 +242,7 @@ data class BrowserSettings(
     ),
     val unfoldedProfile: PostureProfile = PostureProfile(
         toolbarPlacement = ToolbarPlacement.TOP,
-        defaultSiteMode = SiteMode.DESKTOP,
+        defaultSiteMode = SiteMode.MOBILE,
         showSpacesSidebar = true
     ),
     val searchEngine: SearchEngineId = SearchEngineId.GOOGLE,
@@ -272,7 +272,8 @@ data class BrowserSettings(
     val syncZenSeparateEssentials: Boolean? = null,
     val syncHasConnectedAccount: Boolean = false,
     val hasSeededDefaults: Boolean = false,
-    val hasClearedLegacyWebDarkOverrides: Boolean = false
+    val hasClearedLegacyWebDarkOverrides: Boolean = false,
+    val hasMigratedUnfoldedDefaultSiteMode: Boolean = false
 ) {
     fun profileFor(posture: DevicePosture): PostureProfile = when (posture) {
         DevicePosture.FOLDED -> foldedProfile

@@ -89,6 +89,7 @@ class PreferencesRepository(private val context: Context) {
         val SYNC_HAS_CONNECTED_ACCOUNT = booleanPreferencesKey("sync_has_connected_account")
         val HAS_SEEDED_DEFAULTS = booleanPreferencesKey("has_seeded_defaults")
         val CLEARED_LEGACY_WEB_DARK_OVERRIDES = booleanPreferencesKey("cleared_legacy_web_dark_overrides")
+        val MIGRATED_UNFOLDED_DEFAULT_SITE_MODE = booleanPreferencesKey("migrated_unfolded_default_site_mode")
     }
 
     val settingsFlow: Flow<BrowserSettings> = context.swiftfoxDataStore.data
@@ -135,7 +136,7 @@ class PreferencesRepository(private val context: Context) {
                 ),
                 unfoldedProfile = PostureProfile(
                     toolbarPlacement = unfoldedPlacement,
-                    defaultSiteMode = parseEnum(prefs[Keys.UNFOLDED_SITE_MODE], SiteMode.DESKTOP),
+                    defaultSiteMode = parseEnum(prefs[Keys.UNFOLDED_SITE_MODE], SiteMode.MOBILE),
                     showSpacesSidebar = prefs[Keys.UNFOLDED_SPACES_SIDEBAR] ?: true
                 ),
                 searchEngine = parseEnum(prefs[Keys.SEARCH_ENGINE], SearchEngineId.GOOGLE),
@@ -174,7 +175,8 @@ class PreferencesRepository(private val context: Context) {
                 syncZenSeparateEssentials = prefs[Keys.SYNC_ZEN_SEPARATE_ESSENTIALS],
                 syncHasConnectedAccount = prefs[Keys.SYNC_HAS_CONNECTED_ACCOUNT] ?: false,
                 hasSeededDefaults = prefs[Keys.HAS_SEEDED_DEFAULTS] ?: false,
-                hasClearedLegacyWebDarkOverrides = prefs[Keys.CLEARED_LEGACY_WEB_DARK_OVERRIDES] ?: false
+                hasClearedLegacyWebDarkOverrides = prefs[Keys.CLEARED_LEGACY_WEB_DARK_OVERRIDES] ?: false,
+                hasMigratedUnfoldedDefaultSiteMode = prefs[Keys.MIGRATED_UNFOLDED_DEFAULT_SITE_MODE] ?: false
             )
         }
         .distinctUntilChanged()
@@ -458,6 +460,22 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setHasClearedLegacyWebDarkOverrides(cleared: Boolean) {
         context.swiftfoxDataStore.edit { it[Keys.CLEARED_LEGACY_WEB_DARK_OVERRIDES] = cleared }
+    }
+
+    suspend fun migrateLegacyUnfoldedDesktopDefaultIfNeeded() {
+        var updatedSyncedPref = false
+        context.swiftfoxDataStore.edit { prefs ->
+            if (prefs[Keys.MIGRATED_UNFOLDED_DEFAULT_SITE_MODE] == true) return@edit
+            prefs[Keys.MIGRATED_UNFOLDED_DEFAULT_SITE_MODE] = true
+            if (prefs[Keys.UNFOLDED_SITE_MODE] == SiteMode.DESKTOP.name) {
+                prefs[Keys.UNFOLDED_SITE_MODE] = SiteMode.MOBILE.name
+                prefs[Keys.SWIFTFOX_SETTINGS_UPDATED_AT] = System.currentTimeMillis()
+                updatedSyncedPref = true
+            }
+        }
+        if (updatedSyncedPref) {
+            _localSettingsMutationRevision.update { it + 1L }
+        }
     }
 
     suspend fun setSyncZenSeparateEssentials(separate: Boolean?) {

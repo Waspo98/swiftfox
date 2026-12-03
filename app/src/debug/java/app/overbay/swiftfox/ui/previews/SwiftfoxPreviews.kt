@@ -57,7 +57,7 @@ private fun previewState(
             spaceId = "space_personal",
             title = "New Tab",
             url = "about:blank",
-            resolvedSiteMode = if (posture == DevicePosture.UNFOLDED) SiteMode.DESKTOP else SiteMode.MOBILE
+            resolvedSiteMode = SiteMode.MOBILE
         ),
         BrowserTabUi(
             id = "t2",

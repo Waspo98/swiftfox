@@ -364,11 +364,13 @@ internal fun BrowserViewModel.createMediaCommandController(targetTabId: String):
 
 
 internal fun BrowserViewModel.captureThumbnailFor(tabId: String) {
-    if (!pool.captureAndStoreThumbnail(tabId)) {
-        val bmp = pool.getThumbnail(tabId) ?: return
-        _thumbnails.update { current ->
-            if (current.bitmaps[tabId] === bmp) current
-            else current.copy(bitmaps = current.bitmaps + (tabId to bmp))
+    pool.captureAndStoreThumbnailAsync(tabId) { captured ->
+        if (!captured) {
+            val bmp = pool.getThumbnail(tabId) ?: return@captureAndStoreThumbnailAsync
+            _thumbnails.update { current ->
+                if (current.bitmaps[tabId] === bmp) current
+                else current.copy(bitmaps = current.bitmaps + (tabId to bmp))
+            }
         }
     }
 }
@@ -599,6 +601,14 @@ internal fun BrowserViewModel.applySettingsToSession(
     if (updateBgMedia) {
         session.applyBackgroundPlayback(state.settings.backgroundMediaEnabled)
     }
+    session.setAudioMuted(tab.isMuted)
     return didReload
+}
+
+internal fun BrowserViewModel.toggleTabMute(tabId: String) {
+    val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+    val nextMuted = !tab.isMuted
+    updateTab(tabId) { it.copy(isMuted = nextMuted) }
+    pool.getExisting(tabId)?.setAudioMuted(nextMuted)
 }
 

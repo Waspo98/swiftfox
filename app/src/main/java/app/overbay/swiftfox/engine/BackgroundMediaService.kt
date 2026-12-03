@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -36,6 +37,26 @@ class BackgroundMediaService : Service() {
     private var isForeground: Boolean = false
     private var pendingPlayRevertRunnable: Runnable? = null
     private var dismissReceiverRegistered: Boolean = false
+    private var noisyReceiverRegistered: Boolean = false
+
+    private val noisyAudioReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+            if (!isPlaying && !pendingPlayConfirmation) return
+            cancelPendingPlayRevert()
+            pendingPlayConfirmation = false
+            isPlaying = false
+            setNoisyReceiverRegistered(false)
+            updateMediaSession()
+            if (isForeground) {
+                stopForeground(STOP_FOREGROUND_DETACH)
+                isForeground = false
+            }
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, buildNotification(playingOverride = false))
+            activeController?.onMediaCommand(MediaCommand.PAUSE)
+        }
+    }
 
     private val dismissNotificationReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -164,6 +185,25 @@ class BackgroundMediaService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun setNoisyReceiverRegistered(shouldRegister: Boolean) {
+        if (shouldRegister == noisyReceiverRegistered) return
+        if (shouldRegister) {
+            val registered = runCatching {
+                ContextCompat.registerReceiver(
+                    this,
+                    noisyAudioReceiver,
+                    IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                true
+            }.getOrDefault(false)
+            noisyReceiverRegistered = registered
+        } else {
+            noisyReceiverRegistered = false
+            runCatching { unregisterReceiver(noisyAudioReceiver) }
+        }
+    }
+
     private fun cancelPendingPlayRevert() {
         pendingPlayRevertRunnable?.let(mainHandler::removeCallbacks)
         pendingPlayRevertRunnable = null
@@ -172,6 +212,7 @@ class BackgroundMediaService : Service() {
     private fun beginPendingPlay() {
         cancelPendingPlayRevert()
         pendingPlayConfirmation = true
+        setNoisyReceiverRegistered(true)
         val notification = buildNotification(playingOverride = true)
         if (isForeground || !promoteToForegroundSafe(notification)) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -235,6 +276,7 @@ class BackgroundMediaService : Service() {
         // requesting a second AUDIOFOCUS_GAIN here revokes WebView's focus (AUDIOFOCUS_LOSS)
         // and immediately pauses playback right after play starts.
         updateMediaSession()
+        setNoisyReceiverRegistered(isPlaying)
         val notification = buildNotification()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (isPlaying && allowStartForeground) {
@@ -261,6 +303,7 @@ class BackgroundMediaService : Service() {
     override fun onDestroy() {
         cancelPendingPlayRevert()
         pendingPlayConfirmation = false
+        setNoisyReceiverRegistered(false)
         if (dismissReceiverRegistered) {
             dismissReceiverRegistered = false
             runCatching { unregisterReceiver(dismissNotificationReceiver) }
@@ -281,6 +324,7 @@ class BackgroundMediaService : Service() {
     private fun stopForegroundAndSelf() {
         cancelPendingPlayRevert()
         pendingPlayConfirmation = false
+        setNoisyReceiverRegistered(false)
         isServiceRunning = false
         isStartPending = false
         if (runningInstance?.get() === this) {

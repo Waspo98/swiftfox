@@ -2,6 +2,7 @@ package app.overbay.swiftfox
 
 import android.content.ComponentCallbacks2
 import app.overbay.swiftfox.engine.TabMemoryPolicy
+import app.overbay.swiftfox.engine.TabStateDiskStore
 import app.overbay.swiftfox.engine.TabStateFiles
 import app.overbay.swiftfox.engine.WarmSessionMeta
 import org.junit.Assert.assertArrayEquals
@@ -264,5 +265,19 @@ class TabMemoryPolicyAndPoolTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun sfwv1EncodingRoundTripsValidPayloadsAndRejectsInvalidOnes() {
+        val raw = byteArrayOf(10, 20, 30, 40, 50)
+        val encoded = TabStateDiskStore.encodeSfwv1(raw)
+        assertTrue(encoded != null && TabStateDiskStore.hasSfwv1Header(encoded))
+        assertArrayEquals(raw, TabStateDiskStore.decodeSfwv1OrNull(encoded!!))
+
+        assertNull(TabStateDiskStore.encodeSfwv1(ByteArray(0)))
+        assertNull(TabStateDiskStore.encodeSfwv1(ByteArray(TabStateFiles.MAX_UNCOMPRESSED_STATE_BYTES)))
+        assertNull(TabStateDiskStore.decodeSfwv1OrNull("SFWV1".encodeToByteArray()))
+        assertNull(TabStateDiskStore.decodeSfwv1OrNull(byteArrayOf(1, 2, 3, 4, 5, 6)))
+        assertFalse(TabStateDiskStore.hasSfwv1Header(byteArrayOf(1, 2, 3)))
     }
 }

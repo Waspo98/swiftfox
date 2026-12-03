@@ -548,7 +548,25 @@ object ScriptInjector {
                         if (tag === 'INPUT' && (el.type === 'range' || el.type === 'color')) {
                             return true;
                         }
-                        var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                        var isVerticallyScrollable = el.scrollHeight > el.clientHeight + 1;
+                        if (el.scrollTop > 1 && isVerticallyScrollable) {
+                            var quickStyle = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                            if (quickStyle) {
+                                var quickOvY = quickStyle.overflowY;
+                                if (quickOvY === 'auto' || quickOvY === 'scroll' || quickOvY === 'overlay') {
+                                    return true;
+                                }
+                            } else {
+                                return true;
+                            }
+                        }
+                        var skipComputedStyle = !isVerticallyScrollable &&
+                            (tag === 'SPAN' || tag === 'A' || tag === 'STRONG' || tag === 'EM' ||
+                             tag === 'B' || tag === 'I' || tag === 'IMG' || tag === 'SVG' ||
+                             tag === 'PATH' || tag === 'P' || tag === 'LI' || tag === 'LABEL' ||
+                             tag === 'TD' || tag === 'TH' || tag === 'H1' || tag === 'H2' ||
+                             tag === 'H3' || tag === 'H4' || tag === 'H5' || tag === 'H6');
+                        var style = (!skipComputedStyle && window.getComputedStyle) ? window.getComputedStyle(el) : null;
                         if (style) {
                             var obY = style.overscrollBehaviorY || style.overscrollBehavior || '';
                             if (obY === 'none') {
@@ -556,13 +574,6 @@ object ScriptInjector {
                             }
                             if (blocksVerticalPull(style.touchAction)) {
                                 return true;
-                            }
-                            if (el.scrollTop > 1) {
-                                var ovY = style.overflowY;
-                                if ((ovY === 'auto' || ovY === 'scroll' || ovY === 'overlay') &&
-                                    el.scrollHeight > el.clientHeight + 1) {
-                                    return true;
-                                }
                             }
                             // Block pull-to-refresh on nested modals/sheets/textareas using
                             // overscroll-behavior-y: contain, while allowing top-of-page pull

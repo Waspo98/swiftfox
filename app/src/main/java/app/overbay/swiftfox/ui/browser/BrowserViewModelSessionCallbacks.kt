@@ -792,6 +792,8 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
         isPrivate: Boolean
     ) {
         viewModelScope.launch {
+            val pageUrl = _uiState.value.tabs.firstOrNull { it.id == tabId }?.url
+                ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
             val result = app.downloadCoordinator.enqueueHttpDownload(
                 url = url,
                 userAgent = userAgent,
@@ -799,6 +801,7 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                 mimeType = mimeType,
                 profileName = profileName,
                 isPrivate = isPrivate,
+                refererUrl = pageUrl,
                 onIsolatedResult = { isolated ->
                     isolated.onSuccess { done ->
                         showSnackbar("Saved ${done.fileName} to Downloads")
@@ -828,6 +831,30 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                 fileName = fileName,
                 mimeType = mimeType,
                 base64Payload = base64Data,
+                sourceUrl = sourceUrl,
+                isPrivate = isPrivate
+            )
+            result.onSuccess { rec ->
+                showSnackbar("Saved ${rec.fileName} to Downloads")
+            }.onFailure { err ->
+                showSnackbar("Could not save file: ${err.message ?: "error"}")
+            }
+        }
+    }
+
+    override fun onBlobFileReady(
+        tabId: String,
+        fileName: String,
+        mimeType: String,
+        tempFile: java.io.File,
+        sourceUrl: String,
+        isPrivate: Boolean
+    ) {
+        viewModelScope.launch {
+            val result = app.downloadCoordinator.saveTempBlobFile(
+                fileName = fileName,
+                mimeType = mimeType,
+                tempFile = tempFile,
                 sourceUrl = sourceUrl,
                 isPrivate = isPrivate
             )

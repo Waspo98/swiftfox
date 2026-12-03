@@ -1,16 +1,20 @@
 package app.overbay.swiftfox.engine
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.print.PrintDocumentAdapter
 import android.util.Log
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -28,6 +32,8 @@ import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
 import androidx.webkit.UserAgentMetadata
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebMessagePortCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -37,10 +43,14 @@ import app.overbay.swiftfox.data.prefs.SiteMode
 import app.overbay.swiftfox.features.darkreader.DarkReaderInjector
 import app.overbay.swiftfox.features.darkreader.ResolvedWebDarkState
 import org.json.JSONObject
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 data class ContextMenuHit(
     val type: Int,
@@ -94,6 +104,14 @@ interface SessionHostCallbacks : WebNavigationCallbacks, WebChromeCallbacks {
         sourceUrl: String,
         isPrivate: Boolean
     )
+    fun onBlobFileReady(
+        tabId: String,
+        fileName: String,
+        mimeType: String,
+        tempFile: File,
+        sourceUrl: String,
+        isPrivate: Boolean
+    ) {}
     fun onBlobDownloadFailed(tabId: String, message: String)
     fun onMediaPlaybackStateChanged(tabId: String, isPlaying: Boolean, hasVideo: Boolean, title: String)
     fun onFindMatchesUpdated(tabId: String, activeMatchOrdinal: Int, numberOfMatches: Int)
@@ -279,6 +297,14 @@ class BrowserSession(
             sourceUrl: String,
             isPrivate: Boolean
         ) = currentCallbacks.onBlobDownloadReady(tabId, fileName, mimeType, base64Data, sourceUrl, isPrivate)
+        override fun onBlobFileReady(
+            tabId: String,
+            fileName: String,
+            mimeType: String,
+            tempFile: File,
+            sourceUrl: String,
+            isPrivate: Boolean
+        ) = currentCallbacks.onBlobFileReady(tabId, fileName, mimeType, tempFile, sourceUrl, isPrivate)
         override fun onBlobDownloadFailed(tabId: String, message: String) =
             currentCallbacks.onBlobDownloadFailed(tabId, message)
         override fun onMediaPlaybackStateChanged(tabId: String, isPlaying: Boolean, hasVideo: Boolean, title: String) =
@@ -374,7 +400,23 @@ class BrowserSession(
     private var subframeDarkRuntimeHandler: ScriptHandler? = null
     private var isSubframeDarkRuntimeRegistered: Boolean = false
     private val pendingBlobDownloads = ConcurrentHashMap<String, PendingBlobDownload>()
+    private val activeBlobStreams = ConcurrentHashMap<String, ActiveBlobStream>()
+    private val blobIoExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private class ActiveBlobStream(
+        val pending: PendingBlobDownload,
+        val tempFile: File,
+        val output: BufferedOutputStream,
+        val nativePort: WebMessagePortCompat
+    ) {
+        @Volatile
+        var mimeType: String = pending.mimeType
+        @Volatile
+        var bytesWritten: Long = 0L
+        @Volatile
+        var closed: Boolean = false
+    }
 
     @Volatile
     var isDestroyed: Boolean = false
@@ -781,6 +823,14 @@ class BrowserSession(
                 callbackProxy.onMediaPlaybackStateChanged(tabId, isPlaying, hasVideo, title)
             }
 
+            "blob_port_ready" -> {
+                pruneExpiredBlobDownloads()
+                val nonce = obj.optString("nonce")
+                val pending = if (nonce.isNotEmpty()) pendingBlobDownloads.remove(nonce) else null
+                if (pending == null || System.currentTimeMillis() > pending.expiresAtMs) return
+                startBinaryBlobPortTransfer(nonce, pending)
+            }
+
             "blob" -> {
                 pruneExpiredBlobDownloads()
                 val nonce = obj.optString("nonce")
@@ -889,6 +939,145 @@ class BrowserSession(
         }
     }
 
+    private fun startBinaryBlobPortTransfer(nonce: String, pending: PendingBlobDownload) {
+        if (isDestroyed) return
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.CREATE_WEB_MESSAGE_CHANNEL) ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
+        ) {
+            callbackProxy.onBlobDownloadFailed(tabId, "Binary blob channel unsupported")
+            return
+        }
+        val tempFile = runCatching {
+            File.createTempFile("sf_blob_${nonce.take(8)}_", ".tmp", mutableContext.applicationContext.cacheDir)
+        }.getOrNull()
+        if (tempFile == null) {
+            callbackProxy.onBlobDownloadFailed(tabId, "Could not allocate temporary file")
+            return
+        }
+        val output = runCatching {
+            BufferedOutputStream(FileOutputStream(tempFile), 64 * 1024)
+        }.getOrNull()
+        if (output == null) {
+            runCatching { tempFile.delete() }
+            callbackProxy.onBlobDownloadFailed(tabId, "Could not open temporary file")
+            return
+        }
+        val ports = runCatching { WebViewCompat.createWebMessageChannel(webView) }.getOrNull()
+        if (ports == null || ports.size < 2) {
+            runCatching { output.close() }
+            runCatching { tempFile.delete() }
+            callbackProxy.onBlobDownloadFailed(tabId, "Could not create blob message channel")
+            return
+        }
+        val nativePort = ports[0]
+        val jsPort = ports[1]
+        val stream = ActiveBlobStream(
+            pending = pending,
+            tempFile = tempFile,
+            output = output,
+            nativePort = nativePort
+        )
+        activeBlobStreams[nonce] = stream
+
+        nativePort.setWebMessageCallback(object : WebMessagePortCompat.WebMessageCallbackCompat() {
+            override fun onMessage(port: WebMessagePortCompat, message: WebMessageCompat?) {
+                if (message == null || stream.closed || isDestroyed) return
+                when (message.type) {
+                    WebMessageCompat.TYPE_ARRAY_BUFFER -> {
+                        val chunk = message.arrayBuffer
+                        if (chunk.isEmpty()) return
+                        blobIoExecutor.execute {
+                            if (stream.closed) return@execute
+                            val nextTotal = stream.bytesWritten + chunk.size
+                            if (nextTotal > MAX_STREAMED_BLOB_BYTES) {
+                                abortBlobStream(nonce, stream, "Blob download exceeds 512 MB limit")
+                                return@execute
+                            }
+                            runCatching {
+                                stream.output.write(chunk)
+                                stream.bytesWritten = nextTotal
+                            }.onFailure { err ->
+                                abortBlobStream(nonce, stream, err.message ?: "Failed to write blob data")
+                            }
+                        }
+                    }
+                    WebMessageCompat.TYPE_STRING -> {
+                        val text = message.data ?: return
+                        when {
+                            text.startsWith("meta:") -> {
+                                val resolved = text.substring(5).trim()
+                                if (resolved.isNotEmpty()) {
+                                    stream.mimeType = resolved
+                                }
+                            }
+                            text == "done" -> {
+                                blobIoExecutor.execute {
+                                    if (stream.closed) return@execute
+                                    stream.closed = true
+                                    activeBlobStreams.remove(nonce)
+                                    val flushed = runCatching {
+                                        stream.output.flush()
+                                        stream.output.close()
+                                    }.isSuccess
+                                    mainHandler.post {
+                                        runCatching { stream.nativePort.close() }
+                                        if (flushed && !isDestroyed) {
+                                            callbackProxy.onBlobFileReady(
+                                                tabId = tabId,
+                                                fileName = stream.pending.fileName,
+                                                mimeType = stream.mimeType,
+                                                tempFile = stream.tempFile,
+                                                sourceUrl = stream.pending.blobUrl,
+                                                isPrivate = isPrivate
+                                            )
+                                        } else {
+                                            runCatching { stream.tempFile.delete() }
+                                            if (!isDestroyed) {
+                                                callbackProxy.onBlobDownloadFailed(tabId, "Failed to finalize blob download")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            text.startsWith("error:") -> {
+                                val msg = text.substring(6).trim().ifBlank { "Download failed" }
+                                blobIoExecutor.execute {
+                                    abortBlobStream(nonce, stream, msg)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        })
+
+        runCatching {
+            WebViewCompat.postWebMessage(
+                webView,
+                WebMessageCompat("swiftfox-blob:$nonce", arrayOf(jsPort)),
+                Uri.parse("*")
+            )
+        }.onFailure {
+            blobIoExecutor.execute {
+                abortBlobStream(nonce, stream, "Failed to transfer blob channel")
+            }
+        }
+    }
+
+    private fun abortBlobStream(nonce: String, stream: ActiveBlobStream, message: String?) {
+        if (stream.closed) return
+        stream.closed = true
+        activeBlobStreams.remove(nonce)
+        runCatching { stream.output.close() }
+        runCatching { stream.tempFile.delete() }
+        mainHandler.post {
+            runCatching { stream.nativePort.close() }
+            if (message != null && !isDestroyed) {
+                callbackProxy.onBlobDownloadFailed(tabId, message)
+            }
+        }
+    }
+
     fun triggerBlobDownload(blobUrl: String, fileName: String, mimeType: String?) {
         if (isDestroyed) return
         pruneExpiredBlobDownloads()
@@ -905,7 +1094,67 @@ class BrowserSession(
         val quotedUrl = JSONObject.quote(blobUrl)
         val quotedNonce = JSONObject.quote(nonce)
         val quotedMime = JSONObject.quote(safeMime)
-        val js = """
+        val supportsBinaryChannel = WebViewFeature.isFeatureSupported(WebViewFeature.CREATE_WEB_MESSAGE_CHANNEL) &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
+
+        val js = if (supportsBinaryChannel) {
+            """
+            (function() {
+              var ch = window.SwiftfoxNativeChannel;
+              if (!ch || typeof ch.postMessage !== 'function') return;
+              var expected = 'swiftfox-blob:' + $quotedNonce;
+              var handled = false;
+              function onPortMsg(e) {
+                if (handled || !e || e.data !== expected || !e.ports || !e.ports[0]) return;
+                handled = true;
+                window.removeEventListener('message', onPortMsg, false);
+                var port = e.ports[0];
+                fetch($quotedUrl)
+                  .then(function(r) {
+                    if (!r.ok) throw new Error('HTTP ' + r.status);
+                    return r.blob();
+                  })
+                  .then(function(blob) {
+                    if (blob.size > $MAX_STREAMED_BLOB_BYTES) {
+                      port.postMessage('error:Blob download exceeds 512 MB limit');
+                      port.close();
+                      return;
+                    }
+                    port.postMessage('meta:' + (blob.type || $quotedMime));
+                    var chunkSize = 512 * 1024;
+                    var offset = 0;
+                    function nextChunk() {
+                      if (offset >= blob.size) {
+                        port.postMessage('done');
+                        port.close();
+                        return;
+                      }
+                      var end = Math.min(offset + chunkSize, blob.size);
+                      blob.slice(offset, end).arrayBuffer().then(function(buf) {
+                        offset = end;
+                        port.postMessage(buf, [buf]);
+                        nextChunk();
+                      }).catch(function() {
+                        port.postMessage('error:Failed to read blob chunk');
+                        port.close();
+                      });
+                    }
+                    nextChunk();
+                  })
+                  .catch(function() {
+                    port.postMessage('error:Blob download failed');
+                    port.close();
+                  });
+              }
+              window.addEventListener('message', onPortMsg, false);
+              ch.postMessage(JSON.stringify({
+                channel: 'blob_port_ready',
+                nonce: $quotedNonce
+              }));
+            })();
+            """.trimIndent()
+        } else {
+            """
             (function() {
               var ch = window.SwiftfoxNativeChannel;
               if (!ch || typeof ch.postMessage !== 'function') return;
@@ -949,7 +1198,8 @@ class BrowserSession(
                   }));
                 });
             })();
-        """.trimIndent()
+            """.trimIndent()
+        }
         webView.evaluateJavascript(js, null)
     }
 
@@ -1382,6 +1632,52 @@ class BrowserSession(
         }
     }
 
+    fun captureThumbnailAsync(
+        targetWidth: Int = 360,
+        targetHeight: Int = 480,
+        onResult: (Bitmap?) -> Unit
+    ) {
+        if (isDestroyed || webView.width <= 0 || webView.height <= 0) {
+            onResult(null)
+            return
+        }
+        val window = (mutableContext.baseContext as? Activity)?.window
+        if (window != null && webView.isAttachedToWindow && webView.windowVisibility == View.VISIBLE) {
+            val scale = targetWidth.toFloat() / webView.width.toFloat()
+            val scaledH = (webView.height * scale).toInt().coerceIn(180, targetHeight)
+            val loc = IntArray(2)
+            webView.getLocationInWindow(loc)
+            val srcRect = Rect(loc[0], loc[1], loc[0] + webView.width, loc[1] + webView.height)
+            if (srcRect.width() > 0 && srcRect.height() > 0) {
+                val bitmap = runCatching {
+                    Bitmap.createBitmap(targetWidth, scaledH, Bitmap.Config.RGB_565)
+                }.getOrNull()
+                if (bitmap != null) {
+                    val requested = runCatching {
+                        PixelCopy.request(
+                            window,
+                            srcRect,
+                            bitmap,
+                            { copyResult ->
+                                if (copyResult == PixelCopy.SUCCESS && !isDestroyed) {
+                                    onResult(bitmap)
+                                } else {
+                                    bitmap.recycle()
+                                    onResult(captureThumbnail(targetWidth, targetHeight))
+                                }
+                            },
+                            Handler(Looper.getMainLooper())
+                        )
+                        true
+                    }.getOrDefault(false)
+                    if (requested) return
+                    bitmap.recycle()
+                }
+            }
+        }
+        onResult(captureThumbnail(targetWidth, targetHeight))
+    }
+
     fun captureThumbnail(targetWidth: Int = 360, targetHeight: Int = 480): Bitmap? {
         if (isDestroyed || webView.width <= 0 || webView.height <= 0) return null
         return runCatching {
@@ -1429,6 +1725,17 @@ class BrowserSession(
         clearGlobalPrepaintDarkScript()
         clearSubframeDarkReaderRuntime()
         pendingBlobDownloads.clear()
+        val streamsToClose = activeBlobStreams.entries.toList()
+        activeBlobStreams.clear()
+        streamsToClose.forEach { (_, stream) ->
+            stream.closed = true
+            runCatching { stream.nativePort.close() }
+            blobIoExecutor.execute {
+                runCatching { stream.output.close() }
+                runCatching { stream.tempFile.delete() }
+            }
+        }
+        blobIoExecutor.shutdown()
         // Detach all clients, listeners, and bridges BEFORE teardown
         // so hibernation/disposal never fires stale callbacks into BrowserViewModel.
         webView.setFindListener(null)
@@ -1460,6 +1767,7 @@ class BrowserSession(
         const val LINUX_DESKTOP_UA_PRESET = "preset:linux_desktop"
         private const val NATIVE_CHANNEL_NAME = "SwiftfoxNativeChannel"
         private const val MAX_BLOB_BYTES = 25 * 1024 * 1024
+        private const val MAX_STREAMED_BLOB_BYTES = 512L * 1024L * 1024L
         private const val MAX_BLOB_BASE64_CHARS = 36_000_000
         private const val LARGE_BRIDGE_MESSAGE_CHARS = 65_536
         private const val BLOB_PENDING_TTL_MS = 60_000L

@@ -682,12 +682,12 @@ class ToolbarScrollCollapseControllerTest {
             computeWebViewHeightPx(containerH, topH, bottomH, restMode)
         )
 
-        // Mid-collapse drag (ty > 0): must NOT expand to full containerH (which overhangs by ty
-        // and lets Chromium's inner visual viewport overscroll sticky headers behind status bar)
+        // Mid-collapse drag (ty > 0): stays INSET_BOTH (settled height) so the WebView avoids
+        // intermediate relayouts and never overhangs the container
         val midMode = resolveViewportHeightMode(topH, collapseProgress = 0.45f, expandedViewport = true)
-        assertEquals(ViewportHeightMode.INSET_TOP_ONLY, midMode)
+        assertEquals(ViewportHeightMode.INSET_BOTH, midMode)
         assertEquals(
-            containerH - topH,
+            containerH - topH - bottomH,
             computeWebViewHeightPx(containerH, topH, bottomH, midMode)
         )
 
@@ -697,9 +697,9 @@ class ToolbarScrollCollapseControllerTest {
         assertEquals(0f, computeWebViewTranslationYPx(topH, collapseProgress = 0.999f), 0f)
         assertEquals(containerH, computeWebViewHeightPx(containerH, topH, bottomH, fullMode))
 
-        // Mid-drag pull-down reversal from 1f -> 0.90f immediately drops back to INSET_TOP_ONLY
+        // Mid-drag pull-down reversal from 1f -> 0.90f immediately drops back to INSET_BOTH
         val reverseMode = resolveViewportHeightMode(topH, collapseProgress = 0.90f, expandedViewport = true)
-        assertEquals(ViewportHeightMode.INSET_TOP_ONLY, reverseMode)
+        assertEquals(ViewportHeightMode.INSET_BOTH, reverseMode)
 
         // Bottom-only mode (topH == 0): translationY is always 0f, so FULL is safe immediately
         val bottomOnlyMode = resolveViewportHeightMode(0, collapseProgress = 0.25f, expandedViewport = true)

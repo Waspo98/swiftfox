@@ -554,11 +554,9 @@ internal class VerticalDragGestureState(private val touchSlop: Int) {
 }
 
 internal enum class ViewportHeightMode {
-    /** Resting expanded: inset by both top and bottom bars so fixed web footers stay above the bottom bar. */
+    /** Resting expanded or mid-collapse with a top bar: inset by both bars to avoid mid-drag WebView relayouts. */
     INSET_BOTH,
-    /** Actively translating with a top bar: grows behind the receding bottom bar while guaranteeing zero bottom overhang. */
-    INSET_TOP_ONLY,
-    /** Full viewport height: only active once top-bar translationY reaches 0f (or when no top bar exists). */
+    /** Full viewport height: active once top-bar translationY reaches 0f (or when no top bar exists). */
     FULL
 }
 
@@ -572,7 +570,7 @@ internal fun resolveViewportHeightMode(
     return if (topBarHeightPx <= 0 || p >= FULL_COLLAPSE_EPSILON) {
         ViewportHeightMode.FULL
     } else {
-        ViewportHeightMode.INSET_TOP_ONLY
+        ViewportHeightMode.INSET_BOTH
     }
 }
 
@@ -592,7 +590,6 @@ internal fun computeWebViewHeightInsetPx(
     mode: ViewportHeightMode
 ): Int = when (mode) {
     ViewportHeightMode.FULL -> 0
-    ViewportHeightMode.INSET_TOP_ONLY -> topBarHeightPx.coerceAtLeast(0)
     ViewportHeightMode.INSET_BOTH -> (topBarHeightPx + bottomBarHeightPx).coerceAtLeast(0)
 }
 

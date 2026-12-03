@@ -33,6 +33,7 @@ class TabSessionPool(
     private val cleanSnapshottedTabIds = HashSet<String>()
     private val activationClock = AtomicLong(0L)
     private val hibernatedBundles = LinkedHashMap<String, Bundle>(16, 0.75f, true)
+    private val pendingDiskRestores = HashSet<String>()
     private val thumbnails = LinkedHashMap<String, Bitmap>(16, 0.75f, true)
     private var thumbnailCacheBytes: Long = 0L
     private var currentHostContext: Context? = null
@@ -361,7 +362,8 @@ class TabSessionPool(
         isPrivate: Boolean,
         context: Context,
         callbacks: SessionHostCallbacks,
-        beforeRestore: (BrowserSession) -> Unit = {}
+        beforeRestore: (BrowserSession) -> Unit = {},
+        onDiskRestoreFailed: ((BrowserSession) -> Unit)? = null
     ): BrowserSession {
         val profileName = if (isPrivate) {
             BrowserSession.PRIVATE_PROFILE_NAME
@@ -379,6 +381,7 @@ class TabSessionPool(
                 lastActivatedAtByTab.remove(tabId)
                 cleanSnapshottedTabIds.remove(tabId)
                 hibernatedBundles.remove(tabId)
+                pendingDiskRestores.remove(tabId)
                 staleProfileSession = current
                 null
             } else {
@@ -438,16 +441,39 @@ class TabSessionPool(
             winner.rebindContext(hostCtx)
         } else {
             val skipDiskRestore = staleProfileSession != null || raceEvicted != null
-            val resolvedBundle = savedBundle ?: if (!isPrivate && !skipDiskRestore && diskStore?.hasState(tabId) == true) {
-                diskStore.loadStateBlocking(tabId, isPrivate = false)
-            } else {
-                null
-            }
             // Apply posture UA, site overrides, JS/cookie policies, and surface background
             // BEFORE restoreState() triggers Chromium's navigation load.
             beforeRestore(created)
-            resolvedBundle?.let { saved ->
-                created.restoreState(saved)
+            if (savedBundle != null) {
+                created.restoreState(savedBundle)
+            } else if (!isPrivate && !skipDiskRestore && diskStore?.hasState(tabId) == true) {
+                val scope = ioScope
+                if (scope != null) {
+                    synchronized(lock) {
+                        pendingDiskRestores.add(tabId)
+                    }
+                    scope.launch(diskDispatcher) {
+                        val loaded = diskStore.loadStateBlocking(tabId, isPrivate = false)
+                        withContext(Dispatchers.Main) {
+                            val isStillCurrent = synchronized(lock) {
+                                pendingDiskRestores.remove(tabId)
+                                warmSessions[tabId] === created
+                            }
+                            if (isStillCurrent && !created.isDestroyed && created.webView.url.isNullOrBlank()) {
+                                if (loaded != null) {
+                                    beforeRestore(created)
+                                    created.restoreState(loaded)
+                                } else {
+                                    onDiskRestoreFailed?.invoke(created)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    diskStore.loadStateBlocking(tabId, isPrivate = false)?.let { loaded ->
+                        created.restoreState(loaded)
+                    }
+                }
             }
         }
         raceEvicted?.let { session ->
@@ -545,9 +571,67 @@ class TabSessionPool(
     fun discardHibernatedState(tabId: String) {
         synchronized(lock) {
             hibernatedBundles.remove(tabId)
+            pendingDiskRestores.remove(tabId)
             cleanSnapshottedTabIds.remove(tabId)
         }
         deleteDiskStateAsync(tabId)
+    }
+
+    fun isDiskRestorePending(tabId: String): Boolean = synchronized(lock) {
+        pendingDiskRestores.contains(tabId)
+    }
+
+    fun preloadDiskStateAsync(
+        tabId: String,
+        isPrivate: Boolean,
+        onLoaded: (() -> Unit)? = null
+    ) {
+        if (isPrivate) return
+        val store = diskStore ?: return
+        val scope = ioScope ?: return
+        val alreadyWarmOrCached = synchronized(lock) {
+            warmSessions.containsKey(tabId) || hibernatedBundles.containsKey(tabId)
+        }
+        if (alreadyWarmOrCached || !store.hasState(tabId)) return
+        scope.launch(diskDispatcher) {
+            val loaded = store.loadStateBlocking(tabId, isPrivate = false) ?: return@launch
+            withContext(Dispatchers.Main) {
+                synchronized(lock) {
+                    if (!warmSessions.containsKey(tabId) && !hibernatedBundles.containsKey(tabId)) {
+                        storeHibernatedBundleLocked(tabId, loaded)
+                    }
+                }
+                onLoaded?.invoke()
+            }
+        }
+    }
+
+    fun captureAndStoreThumbnailAsync(
+        tabId: String,
+        onFinished: (Boolean) -> Unit = {}
+    ) {
+        val session = synchronized(lock) { warmSessions[tabId] }
+        if (session == null) {
+            onFinished(false)
+            return
+        }
+        session.captureThumbnailAsync { bmp ->
+            if (bmp == null) {
+                onFinished(false)
+                return@captureThumbnailAsync
+            }
+            val evictedKeys = synchronized(lock) {
+                putThumbnailLocked(tabId, bmp)
+            }
+            if (!session.isPrivate) {
+                persistThumbnailAsync(tabId, bmp, isPrivate = false)
+            }
+            if (evictedKeys.isNotEmpty()) {
+                onThumbnailsEvicted?.invoke(evictedKeys)
+            }
+            onThumbnailCaptured?.invoke(tabId)
+            onFinished(true)
+        }
     }
 
     fun captureAndStoreThumbnail(tabId: String): Boolean {
@@ -614,6 +698,7 @@ class TabSessionPool(
     fun remove(tabId: String) {
         val session = synchronized(lock) {
             hibernatedBundles.remove(tabId)
+            pendingDiskRestores.remove(tabId)
             lastActivatedAtByTab.remove(tabId)
             cleanSnapshottedTabIds.remove(tabId)
             removeThumbnailLocked(tabId)
@@ -681,6 +766,7 @@ class TabSessionPool(
         val warmSnapshot = synchronized(lock) {
             if (clearHistory) {
                 hibernatedBundles.clear()
+                pendingDiskRestores.clear()
                 cleanSnapshottedTabIds.clear()
             }
             if (clearCache) {

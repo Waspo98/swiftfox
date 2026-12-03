@@ -62,6 +62,13 @@ internal fun BrowserViewModel.ensureSessionImpl(tab: BrowserTabUi, context: Cont
                 updateWebDark = false,
                 applyIfWebDarkDirty = false
             )
+        },
+        onDiskRestoreFailed = { restoredSession ->
+            if (!tab.isStartPage && !tab.isPopupWindow && restoredSession.webView.url.isNullOrBlank()) {
+                syncProactiveDocumentStartUserscripts()
+                val target = resolveHttpsOnlyForProgrammaticLoad(tab.id, tab.url, restoredSession)
+                restoredSession.loadUrl(target)
+            }
         }
     )
     session.applySurfaceBackground(initialDarkSurface, initialAmoledSurface)
@@ -76,7 +83,7 @@ internal fun BrowserViewModel.ensureSessionImpl(tab: BrowserTabUi, context: Cont
     pendingProgrammaticHttpsUpgrades.remove(tab.id)?.let { (upgraded, originalHttp) ->
         session.webViewClient.registerProgrammaticHttpsUpgrade(upgraded, originalHttp)
     }
-    if (!existed && !tab.isStartPage && !tab.isPopupWindow && session.webView.url.isNullOrBlank()) {
+    if (!existed && !tab.isStartPage && !tab.isPopupWindow && !pool.isDiskRestorePending(tab.id) && session.webView.url.isNullOrBlank()) {
         syncProactiveDocumentStartUserscripts()
         val target = resolveHttpsOnlyForProgrammaticLoad(tab.id, tab.url, session)
         session.loadUrl(target)

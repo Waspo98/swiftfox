@@ -277,6 +277,10 @@ class TabStateDiskStore(context: Context) {
     fun hasState(tabId: String): Boolean = files.hasState(tabId)
 
     fun marshallBundle(bundle: Bundle): ByteArray? {
+        val chromiumState = bundle.getByteArray(WEBVIEW_CHROMIUM_STATE_KEY)
+        if (chromiumState != null && bundle.size() <= 1) {
+            return encodeSfwv1(chromiumState)
+        }
         val parcel = Parcel.obtain()
         return try {
             parcel.writeBundle(bundle)
@@ -297,6 +301,12 @@ class TabStateDiskStore(context: Context) {
         if (bytes.isEmpty() || bytes.size > TabStateFiles.MAX_UNCOMPRESSED_STATE_BYTES) {
             return null
         }
+        if (hasSfwv1Header(bytes)) {
+            val stateBytes = decodeSfwv1OrNull(bytes) ?: return null
+            return Bundle(1).apply {
+                putByteArray(WEBVIEW_CHROMIUM_STATE_KEY, stateBytes)
+            }
+        }
         val parcel = Parcel.obtain()
         return try {
             parcel.unmarshall(bytes, 0, bytes.size)
@@ -306,6 +316,43 @@ class TabStateDiskStore(context: Context) {
             null
         } finally {
             parcel.recycle()
+        }
+    }
+
+    companion object {
+        private const val WEBVIEW_CHROMIUM_STATE_KEY = "WEBVIEW_CHROMIUM_STATE"
+        private val SFWV1_MAGIC = byteArrayOf(
+            'S'.code.toByte(),
+            'F'.code.toByte(),
+            'W'.code.toByte(),
+            'V'.code.toByte(),
+            '1'.code.toByte()
+        )
+
+        fun hasSfwv1Header(bytes: ByteArray): Boolean {
+            if (bytes.size < SFWV1_MAGIC.size) return false
+            for (i in SFWV1_MAGIC.indices) {
+                if (bytes[i] != SFWV1_MAGIC[i]) return false
+            }
+            return true
+        }
+
+        fun encodeSfwv1(rawState: ByteArray): ByteArray? {
+            if (rawState.isEmpty() || rawState.size + SFWV1_MAGIC.size > TabStateFiles.MAX_UNCOMPRESSED_STATE_BYTES) {
+                return null
+            }
+            return ByteArray(SFWV1_MAGIC.size + rawState.size).apply {
+                System.arraycopy(SFWV1_MAGIC, 0, this, 0, SFWV1_MAGIC.size)
+                System.arraycopy(rawState, 0, this, SFWV1_MAGIC.size, rawState.size)
+            }
+        }
+
+        fun decodeSfwv1OrNull(bytes: ByteArray): ByteArray? {
+            if (bytes.size <= SFWV1_MAGIC.size || bytes.size > TabStateFiles.MAX_UNCOMPRESSED_STATE_BYTES) {
+                return null
+            }
+            if (!hasSfwv1Header(bytes)) return null
+            return bytes.copyOfRange(SFWV1_MAGIC.size, bytes.size)
         }
     }
 

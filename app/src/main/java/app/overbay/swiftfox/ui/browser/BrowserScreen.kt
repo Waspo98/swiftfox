@@ -680,6 +680,7 @@ fun BrowserScreen(
                         },
                         onOpenSyncedTabs = { viewModel.setOverlay(BrowserOverlay.SYNCED_TABS) },
                         syncedRemoteTabs = syncedRemoteTabs,
+                        onToggleTabMute = { viewModel.toggleTabMute(it) },
                         itemCallbacks = workspaceItemCallbacks
                     )
                 }

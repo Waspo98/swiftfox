@@ -141,6 +141,7 @@ class DownloadCoordinator(
         mimeType: String?,
         profileName: String = BrowserSession.DEFAULT_PROFILE_NAME,
         isPrivate: Boolean = false,
+        refererUrl: String? = null,
         onIsolatedResult: ((Result<DownloadRecordEntity>) -> Unit)? = null
     ): Result<DownloadRecordEntity> {
         return try {
@@ -160,10 +161,12 @@ class DownloadCoordinator(
                     ?: URLUtil.guessFileName(url, contentDisposition, safeMime)
             )
 
-            // Use isolated OkHttp streaming for Private tabs (never persisted in system DownloadManager)
-            // and isolated container profiles (so per-hop container cookies stay strictly scoped).
-            // Standard default-profile downloads use native Android DownloadManager with Cookie header!
-            val requiresIsolatedStream = isPrivate || profileName != BrowserSession.DEFAULT_PROFILE_NAME
+            // Use isolated OkHttp streaming for Private tabs (never persisted in system DownloadManager),
+            // isolated container profiles, and cookie-bearing/authenticated downloads so per-hop cookies
+            // and Referer stay accurate instead of handing session cookies to system DownloadManager.
+            val requiresIsolatedStream = isPrivate ||
+                profileName != BrowserSession.DEFAULT_PROFILE_NAME ||
+                !initialCookies.isNullOrBlank()
             if (requiresIsolatedStream) {
                 val initialEntity = DownloadRecordEntity(
                     id = UUID.randomUUID().toString(),
@@ -179,6 +182,7 @@ class DownloadCoordinator(
                     }
                 }
                 downloadScope.launch {
+                    DownloadForegroundService.startDownload(appContext, initialEntity.id, fileName)
                     try {
                         val completed = downloadViaOkHttp(
                             recordId = initialEntity.id,
@@ -190,7 +194,8 @@ class DownloadCoordinator(
                             userAgent = userAgent,
                             initialCookies = initialCookies,
                             profileName = profileName,
-                            isPrivate = isPrivate
+                            isPrivate = isPrivate,
+                            refererUrl = refererUrl
                         )
                         if (!isPrivate) {
                             downloadRecordDao.upsert(completed)
@@ -206,6 +211,8 @@ class DownloadCoordinator(
                             }
                         }
                         onIsolatedResult?.invoke(Result.failure(err))
+                    } finally {
+                        DownloadForegroundService.finishDownload(appContext, initialEntity.id)
                     }
                 }
                 return Result.success(initialEntity)
@@ -271,7 +278,8 @@ class DownloadCoordinator(
         userAgent: String,
         initialCookies: String?,
         profileName: String,
-        isPrivate: Boolean
+        isPrivate: Boolean,
+        refererUrl: String? = null
     ): DownloadRecordEntity {
         val initialParsed = url.toHttpUrlOrNull()
             ?: throw IOException("Unsupported download URL")
@@ -301,6 +309,12 @@ class DownloadCoordinator(
                 val safeCookies = sanitizeHeaderValue(hopCookies)
                 if (safeCookies.isNotEmpty()) {
                     reqBuilder.header("Cookie", safeCookies)
+                }
+            }
+            if (!refererUrl.isNullOrBlank()) {
+                val safeReferer = sanitizeHeaderValue(refererUrl)
+                if (safeReferer.isNotEmpty()) {
+                    reqBuilder.header("Referer", safeReferer)
                 }
             }
             val call = noRedirectClient.newCall(reqBuilder.build())
@@ -388,6 +402,84 @@ class DownloadCoordinator(
             }
         }
         throw IOException("Too many redirects while downloading file")
+    }
+
+    suspend fun saveTempBlobFile(
+        fileName: String,
+        mimeType: String,
+        tempFile: File,
+        sourceUrl: String,
+        isPrivate: Boolean = false
+    ): Result<DownloadRecordEntity> = withContext(Dispatchers.IO) {
+        try {
+            if (!tempFile.exists()) {
+                throw IOException("Blob temp file missing")
+            }
+            val length = tempFile.length()
+            if (length > MAX_STREAMED_BLOB_BYTES) {
+                throw IOException("Download exceeds 512 MB limit")
+            }
+            val safeMime = normalizeMimeType(mimeType)
+            val safeName = sanitizeFileName(
+                fileName.ifBlank { "swiftfox_download_${System.currentTimeMillis()}" }
+            )
+            val resolver = appContext.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                put(MediaStore.Downloads.MIME_TYPE, safeMime)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("Could not create MediaStore Downloads entry")
+            try {
+                tempFile.inputStream().use { input ->
+                    resolver.openOutputStream(uri)?.use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val read = input.read(buf)
+                            if (read == -1) break
+                            total += read
+                            if (total > MAX_STREAMED_BLOB_BYTES) {
+                                throw IOException("Download exceeds 512 MB limit")
+                            }
+                            out.write(buf, 0, read)
+                        }
+                    } ?: error("Could not open Downloads output stream")
+                }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } catch (e: CancellationException) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
+
+            val actualDisplayName = queryInsertedDisplayName(uri, safeName)
+            val record = DownloadRecordEntity(
+                id = UUID.randomUUID().toString(),
+                fileName = actualDisplayName,
+                url = if (isPrivate) "" else sourceUrl.take(512),
+                mimeType = safeMime,
+                systemDownloadId = -1L,
+                status = "Saved to Downloads"
+            )
+            if (!isPrivate) {
+                downloadRecordDao.upsert(record)
+            }
+            Result.success(record)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            runCatching { tempFile.delete() }
+        }
     }
 
     suspend fun saveBase64Blob(
@@ -682,6 +774,7 @@ class DownloadCoordinator(
 
     companion object {
         internal const val MAX_DATA_DOWNLOAD_BYTES = 25 * 1024 * 1024
+        internal const val MAX_STREAMED_BLOB_BYTES = 512L * 1024L * 1024L
         private val RFC5987_FILENAME_STAR_REGEX = Regex(
             """(?:^|;)\s*filename\*\s*=\s*([^;]+)""",
             RegexOption.IGNORE_CASE

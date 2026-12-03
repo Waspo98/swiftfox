@@ -38,6 +38,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import app.overbay.swiftfox.ui.icons.automirrored.VolumeOff
 import app.overbay.swiftfox.ui.icons.automirrored.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
@@ -139,6 +140,7 @@ fun SpacesTabSwitcher(
     onDeleteSpace: (String) -> Unit = {},
     onOpenSyncedTabs: () -> Unit = {},
     syncedRemoteTabs: List<SyncedRemoteTabEntity> = emptyList(),
+    onToggleTabMute: (String) -> Unit = {},
     itemCallbacks: WorkspaceItemCallbacks = WorkspaceItemCallbacks(onDeleteSpace = onDeleteSpace)
 ) {
     var showCreateSpaceDialog by remember { mutableStateOf(false) }
@@ -494,7 +496,8 @@ fun SpacesTabSwitcher(
                                     }
                                 },
                                 onLongPress = { if (!isCardDismissing) actionTab = tab },
-                                onClose = { if (!isCardDismissing) closeOrUnloadTab() }
+                                onClose = { if (!isCardDismissing) closeOrUnloadTab() },
+                                onToggleMute = { if (!isCardDismissing) onToggleTabMute(tab.id) }
                             )
                         }
                     }
@@ -1191,6 +1194,7 @@ private fun TabPreviewCard(
     onSelect: () -> Unit,
     onLongPress: () -> Unit,
     onClose: () -> Unit,
+    onToggleMute: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val foxColors = LocalSwiftfoxColors.current
@@ -1345,7 +1349,7 @@ private fun TabPreviewCard(
                     }
                 }
 
-                if (tab.resolvedSiteMode == SiteMode.DESKTOP || tab.isPlayingMedia) {
+                if (tab.resolvedSiteMode == SiteMode.DESKTOP || tab.isPlayingMedia || tab.isMuted) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
@@ -1354,8 +1358,8 @@ private fun TabPreviewCard(
                             .padding(6.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (tab.resolvedSiteMode == SiteMode.DESKTOP) {
@@ -1363,16 +1367,31 @@ private fun TabPreviewCard(
                                     imageVector = Icons.Rounded.DesktopWindows,
                                     contentDescription = "Desktop mode",
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier
+                                        .padding(horizontal = 4.dp)
+                                        .size(16.dp)
                                 )
                             }
-                            if (tab.isPlayingMedia) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                                    contentDescription = "Playing media",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                            if (tab.isPlayingMedia || tab.isMuted) {
+                                IconButton(
+                                    onClick = onToggleMute,
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (tab.isMuted) {
+                                            Icons.AutoMirrored.Rounded.VolumeOff
+                                        } else {
+                                            Icons.AutoMirrored.Rounded.VolumeUp
+                                        },
+                                        contentDescription = if (tab.isMuted) "Unmute tab" else "Mute tab",
+                                        tint = if (tab.isMuted) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }

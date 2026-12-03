@@ -702,6 +702,8 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
             isPrivate: Boolean
         ) {
             viewModelScope.launch {
+                val pageUrl = _uiState.value.currentUrl
+                    .takeIf { it.startsWith("http://") || it.startsWith("https://") }
                 val result = app.downloadCoordinator.enqueueHttpDownload(
                     url = url,
                     userAgent = userAgent,
@@ -709,6 +711,7 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
                     mimeType = mimeType,
                     profileName = profileName,
                     isPrivate = false,
+                    refererUrl = pageUrl,
                     onIsolatedResult = { isolated ->
                         isolated.onSuccess { showSnackbar("Saved ${it.fileName} to Downloads") }
                             .onFailure { showSnackbar("Download failed: ${it.message ?: "error"}") }
@@ -732,6 +735,27 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
                     fileName = fileName,
                     mimeType = mimeType,
                     base64Payload = base64Data,
+                    sourceUrl = sourceUrl,
+                    isPrivate = false
+                )
+                result.onSuccess { showSnackbar("Saved ${it.fileName} to Downloads") }
+                    .onFailure { showSnackbar("Could not save file: ${it.message ?: "error"}") }
+            }
+        }
+
+        override fun onBlobFileReady(
+            tabId: String,
+            fileName: String,
+            mimeType: String,
+            tempFile: java.io.File,
+            sourceUrl: String,
+            isPrivate: Boolean
+        ) {
+            viewModelScope.launch {
+                val result = app.downloadCoordinator.saveTempBlobFile(
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    tempFile = tempFile,
                     sourceUrl = sourceUrl,
                     isPrivate = false
                 )
@@ -1531,13 +1555,16 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveContextMenuImage(imageUrl: String) {
         viewModelScope.launch {
+            val pageUrl = _uiState.value.currentUrl
+                .takeIf { it.startsWith("http://") || it.startsWith("https://") }
             val result = app.downloadCoordinator.enqueueHttpDownload(
                 url = imageUrl,
                 userAgent = mainSession?.userAgentString.orEmpty(),
                 contentDisposition = null,
                 mimeType = "image/*",
                 profileName = BrowserSession.DEFAULT_PROFILE_NAME,
-                isPrivate = false
+                isPrivate = false,
+                refererUrl = pageUrl
             )
             result.onSuccess { showSnackbar("Saving ${it.fileName}") }
                 .onFailure { showSnackbar("Could not save image") }

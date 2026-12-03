@@ -88,6 +88,7 @@ data class BrowserTabUi(
     val resolvedSiteMode: SiteMode = SiteMode.MOBILE,
     val isPlayingMedia: Boolean = false,
     val isPlayingVideo: Boolean = false,
+    val isMuted: Boolean = false,
     val isReaderAvailable: Boolean = false,
     val isPwaInstallAvailable: Boolean = false,
     val darkReaderSkippedNative: Boolean = false,

@@ -685,9 +685,11 @@ internal fun BrowserViewModel.dismissInstallWebAppSheetImpl(installed: Boolean =
     val activeId = _uiState.value.activeTabId
     _uiState.update { it.copy(installSheetCandidate = null) }
     if (activeId != null) {
-        pool.getExisting(activeId)?.evaluateJavascript(
-            WebAppDetector.buildResolveBeforeInstallChoiceScript(installed)
-        )
+        pool.getExisting(activeId)?.let { session ->
+            session.evaluateJavascript(
+                WebAppDetector.buildResolveBeforeInstallChoiceScript(installed, session.tokens.pwaToken)
+            )
+        }
     }
 }
 
@@ -702,9 +704,11 @@ internal fun BrowserViewModel.confirmInstallWebAppImpl(
     val activeId = _uiState.value.activeTabId
     _uiState.update { it.copy(installSheetCandidate = null) }
     if (activeId != null) {
-        pool.getExisting(activeId)?.evaluateJavascript(
-            WebAppDetector.buildResolveBeforeInstallChoiceScript(accepted = true)
-        )
+        pool.getExisting(activeId)?.let { session ->
+            session.evaluateJavascript(
+                WebAppDetector.buildResolveBeforeInstallChoiceScript(accepted = true, bridgeToken = session.tokens.pwaToken)
+            )
+        }
     }
     viewModelScope.launch {
         val result = app.webAppRepository.installOrUpdateFromCandidate(

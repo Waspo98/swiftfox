@@ -434,6 +434,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setBackgroundMediaEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setBackgroundMediaEnabled(enabled) }
     fun setPictureInPictureEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setPictureInPictureEnabled(enabled) }
     fun setBlockThirdPartyCookies(enabled: Boolean) = viewModelScope.launch { prefs.setBlockThirdPartyCookies(enabled) }
+    fun setAllowExternalFaviconFallback(enabled: Boolean) = viewModelScope.launch { prefs.setAllowExternalFaviconFallback(enabled) }
 
     fun onAppForegrounded() {
         if (!startupTabReconciliationDone.get()) return

@@ -11,9 +11,18 @@ data class TextRun(
 
 sealed interface ReaderBlock {
     val id: String
-    data class Heading(override val id: String, val level: Int, val text: String) : ReaderBlock
+    data class Heading(
+        override val id: String,
+        val level: Int,
+        val text: String,
+        val runs: List<TextRun> = emptyList()
+    ) : ReaderBlock
     data class Paragraph(override val id: String, val runs: List<TextRun>) : ReaderBlock
-    data class Quote(override val id: String, val text: String) : ReaderBlock
+    data class Quote(
+        override val id: String,
+        val text: String,
+        val runs: List<TextRun> = emptyList()
+    ) : ReaderBlock
     data class CodeBlock(override val id: String, val code: String) : ReaderBlock
     data class BulletItem(
         override val id: String,

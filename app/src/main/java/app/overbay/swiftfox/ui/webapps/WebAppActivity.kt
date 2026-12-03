@@ -40,11 +40,15 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import app.overbay.swiftfox.R
+import kotlinx.coroutines.launch
 import app.overbay.swiftfox.SwiftfoxApp
 import app.overbay.swiftfox.data.prefs.ThemeMode
+import app.overbay.swiftfox.features.foldable.PostureObserver
 import app.overbay.swiftfox.features.webapps.WebAppManifestParser
 import app.overbay.swiftfox.features.webapps.WebAppShortcutManager
 import app.overbay.swiftfox.ui.components.LocalFaviconRepository
@@ -68,6 +72,7 @@ class WebAppActivity : ComponentActivity() {
     private var fullscreenCustomView: View? = null
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private var lastAppliedNightMode: Int? = null
+    private val configChangeTicks = kotlinx.coroutines.flow.MutableStateFlow(0)
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -103,6 +108,13 @@ class WebAppActivity : ComponentActivity() {
         window.isNavigationBarContrastEnforced = false
 
         viewModel.rebindHostContext(this)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                PostureObserver.observe(this@WebAppActivity, configChangeTicks).collect { windowState ->
+                    viewModel.updateWindowState(windowState)
+                }
+            }
+        }
         viewModel.updateSystemDarkTheme(isNightConfiguration(resources.configuration))
         bindBridges()
 
@@ -224,6 +236,7 @@ class WebAppActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         runCatching { theme.rebase() }
         super.onConfigurationChanged(newConfig)
+        configChangeTicks.value = configChangeTicks.value + 1
         viewModel.updateSystemDarkTheme(isNightConfiguration(newConfig))
     }
 

@@ -576,6 +576,11 @@ class MozillaSyncCoordinator(
                     val account = mgr.connectedAccount()
                         ?: throw SyncAuthRequiredException("Sign in to your Mozilla Account first")
 
+                    val backoffSec = sync15Transport.remainingBackoffSeconds()
+                    if (backoffSec > 0L) {
+                        throw IOException("Sync server requested backoff (${backoffSec}s remaining)")
+                    }
+
                     _status.update { it.copy(isSyncing = true, lastSyncError = null) }
                     val settings = prefs.settingsFlow.first()
 

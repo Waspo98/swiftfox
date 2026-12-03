@@ -1,8 +1,16 @@
 package app.overbay.swiftfox.ui.reader
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.net.Uri
 import android.util.LruCache
+import android.webkit.CookieManager
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewFeature
+import app.overbay.swiftfox.engine.BrowserSession
+import app.overbay.swiftfox.features.icons.FaviconRepository
+import com.caverock.androidsvg.SVG
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -309,11 +317,33 @@ private object ReaderImageCache {
                     return@withContext null
                 }
 
-                val request = Request.Builder()
+                val profileName = if (isPrivate) {
+                    BrowserSession.PRIVATE_PROFILE_NAME
+                } else {
+                    BrowserSession.DEFAULT_PROFILE_NAME
+                }
+                val hopCookies = runCatching {
+                    withContext(Dispatchers.Main) {
+                        val mgr = if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                            ProfileStore.getInstance().getProfile(profileName)?.cookieManager
+                        } else {
+                            CookieManager.getInstance()
+                        }
+                        mgr?.getCookie(currentUrl)
+                    }
+                }.getOrNull()
+
+                val requestBuilder = Request.Builder()
                     .url(currentUrl)
                     .get()
-                    .header("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.8")
-                    .build()
+                    .header("Accept", "image/webp,image/png,image/jpeg,image/svg+xml,image/*;q=0.8")
+                if (!hopCookies.isNullOrBlank()) {
+                    requestBuilder.header("Cookie", hopCookies)
+                }
+                if (pageUrl.startsWith("http://") || pageUrl.startsWith("https://")) {
+                    requestBuilder.header("Referer", pageUrl)
+                }
+                val request = requestBuilder.build()
                 val call = noRedirectClient.newCall(request)
                 val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
                     if (cause != null) call.cancel()
@@ -347,20 +377,25 @@ private object ReaderImageCache {
                         val bytes = out.toByteArray()
                         if (bytes.isEmpty()) return@withContext null
 
+                        val contentType = response.header("Content-Type").orEmpty()
                         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
-
-                        var sampleSize = 1
-                        while (bounds.outWidth / sampleSize > MAX_BITMAP_DIM ||
-                            bounds.outHeight / sampleSize > MAX_BITMAP_DIM
-                        ) {
-                            sampleSize *= 2
+                        val decoded: Bitmap = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                            var sampleSize = 1
+                            while (bounds.outWidth / sampleSize > MAX_BITMAP_DIM ||
+                                bounds.outHeight / sampleSize > MAX_BITMAP_DIM
+                            ) {
+                                sampleSize *= 2
+                            }
+                            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+                                ?: return@withContext null
+                        } else if (FaviconRepository.isSvgIconPayload(currentUrl, contentType, bytes)) {
+                            FaviconRepository.decodeSvgToBitmap(bytes, MAX_BITMAP_DIM)
+                                ?: return@withContext null
+                        } else {
+                            return@withContext null
                         }
-
-                        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-                            ?: return@withContext null
                         val imageBitmap = decoded.asImageBitmap()
                         if (isPrivate) {
                             privateCache?.put(url, imageBitmap)
@@ -706,15 +741,36 @@ private fun ReaderBlockItem(
             }.coerceAtMost(34)
             val headingWeight = if (block.level <= 2) FontWeight.Bold else FontWeight.SemiBold
 
-            Text(
-                text = block.text,
-                fontFamily = fontFamily,
-                fontSize = headingSizeSp.sp,
-                lineHeight = (headingSizeSp * 1.28f).sp,
-                fontWeight = headingWeight,
-                color = palette.onBackground,
-                modifier = Modifier.padding(top = 6.dp)
-            )
+            if (block.runs.isNotEmpty()) {
+                val annotated = remember(block.runs, palette.accent, palette.surfaceContainer, headingSizeSp) {
+                    buildRunsAnnotatedString(
+                        runs = block.runs,
+                        linkColor = palette.accent,
+                        inlineCodeBackground = palette.surfaceContainer,
+                        inlineCodeFontSizeSp = (headingSizeSp * 0.85f),
+                        onOpenLink = onOpenLink
+                    )
+                }
+                Text(
+                    text = annotated,
+                    fontFamily = fontFamily,
+                    fontSize = headingSizeSp.sp,
+                    lineHeight = (headingSizeSp * 1.28f).sp,
+                    fontWeight = headingWeight,
+                    color = palette.onBackground,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            } else {
+                Text(
+                    text = block.text,
+                    fontFamily = fontFamily,
+                    fontSize = headingSizeSp.sp,
+                    lineHeight = (headingSizeSp * 1.28f).sp,
+                    fontWeight = headingWeight,
+                    color = palette.onBackground,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
         }
 
         is ReaderBlock.Paragraph -> {
@@ -759,14 +815,34 @@ private fun ReaderBlockItem(
                     }
                     .padding(start = 16.dp, top = 12.dp, end = 14.dp, bottom = 12.dp)
             ) {
-                Text(
-                    text = block.text,
-                    fontFamily = fontFamily,
-                    fontSize = fontSizeSp.sp,
-                    lineHeight = bodyLineHeightSp,
-                    fontStyle = FontStyle.Italic,
-                    color = palette.onSurfaceVariant
-                )
+                if (block.runs.isNotEmpty()) {
+                    val annotated = remember(block.runs, palette.accent, palette.surfaceContainer, fontSizeSp) {
+                        buildRunsAnnotatedString(
+                            runs = block.runs,
+                            linkColor = palette.accent,
+                            inlineCodeBackground = palette.surfaceContainer,
+                            inlineCodeFontSizeSp = (fontSizeSp * 0.88f),
+                            onOpenLink = onOpenLink
+                        )
+                    }
+                    Text(
+                        text = annotated,
+                        fontFamily = fontFamily,
+                        fontSize = fontSizeSp.sp,
+                        lineHeight = bodyLineHeightSp,
+                        fontStyle = FontStyle.Italic,
+                        color = palette.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = block.text,
+                        fontFamily = fontFamily,
+                        fontSize = fontSizeSp.sp,
+                        lineHeight = bodyLineHeightSp,
+                        fontStyle = FontStyle.Italic,
+                        color = palette.onSurfaceVariant
+                    )
+                }
             }
         }
 

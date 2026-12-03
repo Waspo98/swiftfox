@@ -3,9 +3,11 @@ package app.overbay.swiftfox.features.icons
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.net.Uri
 import android.util.LruCache
 import app.overbay.swiftfox.features.omnibox.OmniboxEngine
+import com.caverock.androidsvg.SVG
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -620,6 +622,45 @@ class FaviconRepository(
     private var metadataLoaded = false
     private val legacyUnverifiedHashes = ConcurrentHashMap.newKeySet<String>()
     private val provisionalSeeds = ConcurrentHashMap<String, String>()
+    @Volatile
+    var allowExternalFaviconFallback: Boolean = false
+    private val diskWriteCounter = java.util.concurrent.atomic.AtomicInteger(0)
+    private val discoveredDomIconUrls = object : LinkedHashMap<String, List<String>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?): Boolean =
+            size > MAX_DISCOVERED_DOM_ICON_KEYS
+    }
+
+    fun recordDiscoveredDomIconUrls(
+        pageUrl: String,
+        iconUrls: List<String>,
+        isPrivate: Boolean = false
+    ) {
+        if (isPrivate || iconUrls.isEmpty()) return
+        val scope = resolveScope(pageUrl) ?: return
+        val sanitized = iconUrls.asSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+            .distinct()
+            .take(8)
+            .toList()
+        if (sanitized.isEmpty()) return
+        synchronized(discoveredDomIconUrls) {
+            discoveredDomIconUrls[scope.primaryKey] = sanitized
+        }
+        if (getCachedFaviconForScope(scope) == null) {
+            repoScope.launch(Dispatchers.IO) {
+                if (getCachedFaviconForScope(scope) != null) return@launch
+                if (readDiskFavicon(scope.primaryKey) != null) return@launch
+                for (iconUrl in sanitized) {
+                    val bmp = downloadAndDecodeBitmap(iconUrl)
+                    if (bmp != null) {
+                        putHostBitmap(scope.primaryKey, bmp, writeDisk = true)
+                        break
+                    }
+                }
+            }
+        }
+    }
     private val fetchGate = FaviconFetchGate<SampledIcon<Bitmap>>(
         fetchScope = repoScope,
         fetchDispatcher = Dispatchers.IO,
@@ -1140,6 +1181,13 @@ class FaviconRepository(
     }
 
     private suspend fun fetchFaviconFromNetwork(originalUrl: String, scope: FaviconScope): Bitmap? {
+        val domCandidates = synchronized(discoveredDomIconUrls) {
+            discoveredDomIconUrls[scope.primaryKey]
+        }.orEmpty()
+        for (iconUrl in domCandidates) {
+            downloadAndDecodeBitmap(iconUrl)?.let { return it }
+        }
+
         val targets = buildProbeTargets(originalUrl, scope)
 
         // 1. Parse target HTML <head> for high-res apple-touch-icon / icon links
@@ -1171,8 +1219,8 @@ class FaviconRepository(
             downloadAndDecodeBitmap("${targets.origin}/favicon.ico")?.let { return it }
         }
 
-        // 3. DuckDuckGo fallback ONLY for public default-port domains (never LAN/IP or custom ports)
-        if (!scope.hasExplicitPort && isPublicFallbackEligibleHost(scope.host)) {
+        // 3. DuckDuckGo fallback ONLY when explicitly enabled and only for public default-port domains
+        if (allowExternalFaviconFallback && !scope.hasExplicitPort && isPublicFallbackEligibleHost(scope.host)) {
             downloadAndDecodeBitmap("https://icons.duckduckgo.com/ip3/${scope.host}.ico")?.let { return it }
         }
 
@@ -1251,13 +1299,17 @@ class FaviconRepository(
                 call.execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
-                    if (contentType.contains("svg") || contentType.contains("html") || contentType.contains("text/plain")) {
+                    if (contentType.contains("html") || contentType.contains("text/plain")) {
                         return@use null
                     }
                     val bytes = resp.body.byteStream().use { stream ->
                         readBoundedBytes(stream, MAX_ICON_DOWNLOAD_BYTES)
                     }
                     if (bytes.isEmpty()) return@use null
+
+                    if (isSvgIconPayload(url, contentType, bytes)) {
+                        decodeSvgToBitmap(bytes, FAVICON_MAX_PX)?.let { return@use it }
+                    }
 
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -1292,8 +1344,16 @@ class FaviconRepository(
             withContext(Dispatchers.IO) {
                 runCatching {
                     val file = diskFileForHost(key)
-                    FileOutputStream(file).use { fos ->
+                    val tmpFile = File(faviconCacheDir, "${file.name}.${UUID.randomUUID()}.tmp")
+                    FileOutputStream(tmpFile).use { fos ->
                         bitmap.compress(Bitmap.CompressFormat.PNG, 95, fos)
+                    }
+                    if (!tmpFile.renameTo(file)) {
+                        tmpFile.copyTo(file, overwrite = true)
+                        tmpFile.delete()
+                    }
+                    if (diskWriteCounter.incrementAndGet() % DISK_PRUNE_INTERVAL == 0) {
+                        pruneDiskCache(faviconCacheDir)
                     }
                 }
             }
@@ -1319,7 +1379,16 @@ class FaviconRepository(
     private fun readDiskFavicon(key: String): Bitmap? {
         val file = diskFileForHost(key)
         if (!file.isFile) return null
-        return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+        val now = System.currentTimeMillis()
+        if (isDiskCacheEntryExpired(file.lastModified(), now)) {
+            runCatching { file.delete() }
+            return null
+        }
+        val bmp = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+        if (bmp != null) {
+            runCatching { file.setLastModified(now) }
+        }
+        return bmp
     }
 
     private fun diskFileForHost(key: String): File = File(faviconCacheDir, "${sha256Hex(key)}.png")
@@ -1348,6 +1417,73 @@ class FaviconRepository(
         private const val MAX_HTML_PEEK_BYTES = 128L * 1024L
         private const val MAX_ICON_DOWNLOAD_BYTES = 512 * 1024
         private const val NEGATIVE_CACHE_MS = 5 * 60 * 1000L
+        private const val MAX_DISCOVERED_DOM_ICON_KEYS = 256
+        internal const val MAX_DISK_CACHE_FILES = 500
+        internal const val MAX_DISK_CACHE_BYTES = 25L * 1024L * 1024L
+        internal const val DISK_CACHE_TTL_MS = 14L * 24L * 60L * 60L * 1000L
+        private const val DISK_PRUNE_INTERVAL = 25
+
+        internal fun isDiskCacheEntryExpired(
+            lastModifiedMs: Long,
+            nowMs: Long = System.currentTimeMillis(),
+            ttlMs: Long = DISK_CACHE_TTL_MS
+        ): Boolean = lastModifiedMs > 0L && (nowMs - lastModifiedMs) > ttlMs
+
+        internal fun pruneDiskCache(
+            cacheDir: File,
+            maxFiles: Int = MAX_DISK_CACHE_FILES,
+            maxBytes: Long = MAX_DISK_CACHE_BYTES
+        ): Int {
+            val pngFiles = cacheDir.listFiles { f -> f.isFile && f.name.endsWith(".png") }
+                ?.sortedBy { it.lastModified() }
+                ?: return 0
+            var totalCount = pngFiles.size
+            var totalBytes = pngFiles.sumOf { it.length() }
+            if (totalCount <= maxFiles && totalBytes <= maxBytes) return 0
+            var deleted = 0
+            for (file in pngFiles) {
+                if (totalCount <= maxFiles && totalBytes <= maxBytes) break
+                val size = file.length()
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    totalCount--
+                    totalBytes = (totalBytes - size).coerceAtLeast(0L)
+                    deleted++
+                }
+            }
+            return deleted
+        }
+
+        internal fun isSvgIconPayload(url: String, contentType: String, bytes: ByteArray): Boolean {
+            if (contentType.contains("svg", ignoreCase = true)) return true
+            if (url.substringBefore('?').substringBefore('#').endsWith(".svg", ignoreCase = true)) return true
+            val head = bytes.copyOfRange(0, minOf(bytes.size, 256))
+                .toString(Charsets.UTF_8)
+                .trimStart()
+                .lowercase(Locale.ROOT)
+            return head.startsWith("<svg") || (head.startsWith("<?xml") && head.contains("<svg"))
+        }
+
+        internal fun decodeSvgToBitmap(bytes: ByteArray, maxDim: Int = FAVICON_MAX_PX): Bitmap? = runCatching {
+            val svg = bytes.inputStream().use { SVG.getFromInputStream(it) }
+            val docW = svg.documentWidth
+            val docH = svg.documentHeight
+            val ratio = if (docW > 0f && docH > 0f) docW / docH else 1f
+            val targetW: Int
+            val targetH: Int
+            if (ratio >= 1f) {
+                targetW = maxDim
+                targetH = (maxDim / ratio).toInt().coerceIn(1, maxDim)
+            } else {
+                targetH = maxDim
+                targetW = (maxDim * ratio).toInt().coerceIn(1, maxDim)
+            }
+            svg.setDocumentWidth(targetW.toFloat())
+            svg.setDocumentHeight(targetH.toFloat())
+            val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            svg.renderToCanvas(canvas)
+            bitmap
+        }.getOrNull()
         private const val MAX_PATH_SEGMENT_LEN = 64
         private const val SAMPLE_GRID_SIZE = 8
         private const val CACHE_V2_MARKER_FILE = ".cache_v2_ready"

@@ -138,6 +138,7 @@ object WebAppDetector {
         val tokenLit = json.encodeToString(bridgeToken)
         val originLit = json.encodeToString(expectedOrigin)
         val guardLit = json.encodeToString("__sfPwaPrompt_${bridgeToken.take(12)}")
+        val resolverKeyLit = json.encodeToString("__sfResolveInstallChoice_${bridgeToken.take(12)}")
         return """
             (function() {
               if (window !== window.top) return;
@@ -150,7 +151,7 @@ object WebAppDetector {
                 var ev = new Event('beforeinstallprompt', { cancelable: true });
                 ev.platforms = ['web', 'android'];
                 ev.userChoice = new Promise(function(resolve) {
-                  window.__sfResolveInstallChoice = resolve;
+                  window[$resolverKeyLit] = resolve;
                 });
                 ev.prompt = function() {
                   try {
@@ -169,14 +170,15 @@ object WebAppDetector {
         """.trimIndent()
     }
 
-    fun buildResolveBeforeInstallChoiceScript(accepted: Boolean): String {
+    fun buildResolveBeforeInstallChoiceScript(accepted: Boolean, bridgeToken: String = ""): String {
         val outcome = if (accepted) "accepted" else "dismissed"
+        val resolverKeyLit = json.encodeToString("__sfResolveInstallChoice_${bridgeToken.take(12)}")
         return """
             (function() {
               try {
-                if (typeof window.__sfResolveInstallChoice === 'function') {
-                  window.__sfResolveInstallChoice({ outcome: '$outcome', platform: 'android' });
-                  window.__sfResolveInstallChoice = null;
+                if (typeof window[$resolverKeyLit] === 'function') {
+                  window[$resolverKeyLit]({ outcome: '$outcome', platform: 'android' });
+                  window[$resolverKeyLit] = null;
                 }
               } catch (_e) {}
             })();

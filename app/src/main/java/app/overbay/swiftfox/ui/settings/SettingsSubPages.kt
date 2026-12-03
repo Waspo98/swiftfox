@@ -767,6 +767,13 @@ internal fun LazyListScope.privacyMediaSettingsItems(
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             SettingsSwitchRow(
+                title = "External favicon fallback",
+                subtitle = "Query DuckDuckGo's icon service when a site provides no local favicon",
+                checked = settings.allowExternalFaviconFallback,
+                onCheckedChange = { viewModel.setAllowExternalFaviconFallback(it) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            SettingsSwitchRow(
                 title = "Background media playback",
                 subtitle = "Keep audio and video playing when you lock the screen or switch apps",
                 checked = settings.backgroundMediaEnabled,

@@ -49,6 +49,7 @@ class SwiftfoxSyncWorker(
             val repeatMinutes = intervalMinutes.coerceAtLeast(15).toLong()
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(true)
                 .build()
 
             val request = PeriodicWorkRequestBuilder<SwiftfoxSyncWorker>(repeatMinutes, TimeUnit.MINUTES)

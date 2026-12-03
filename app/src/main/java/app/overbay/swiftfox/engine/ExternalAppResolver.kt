@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.net.Uri
+import java.util.concurrent.Executors
 
 data class ExternalAppTarget(
     val packageName: String,
@@ -28,6 +29,11 @@ object ExternalAppResolver {
 
     @Volatile
     private var browserPackagesCachedAtMs: Long = 0L
+
+    @Volatile
+    private var refreshInFlight: Boolean = false
+
+    private val refreshExecutor = Executors.newSingleThreadExecutor()
 
     fun resolveForHttpUrl(context: Context, url: String): ExternalAppTarget? {
         val trimmed = url.trim()
@@ -110,16 +116,27 @@ object ExternalAppResolver {
         if (cached != null && (now - browserPackagesCachedAtMs) < BROWSER_CACHE_TTL_MS) {
             return cached
         }
-        val fresh = runCatching {
-            val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/")).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
+        if (!refreshInFlight) {
+            refreshInFlight = true
+            refreshExecutor.execute {
+                try {
+                    val fresh = runCatching {
+                        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/")).apply {
+                            addCategory(Intent.CATEGORY_BROWSABLE)
+                        }
+                        pm.queryIntentActivities(probe, PackageManager.MATCH_ALL)
+                            .mapNotNull { it.activityInfo?.packageName }
+                            .toSet()
+                    }.getOrNull()
+                    if (fresh != null) {
+                        browserPackagesCache = fresh
+                        browserPackagesCachedAtMs = System.currentTimeMillis()
+                    }
+                } finally {
+                    refreshInFlight = false
+                }
             }
-            pm.queryIntentActivities(probe, PackageManager.MATCH_ALL)
-                .mapNotNull { it.activityInfo?.packageName }
-                .toSet()
-        }.getOrNull() ?: return cached ?: emptySet()
-        browserPackagesCache = fresh
-        browserPackagesCachedAtMs = now
-        return fresh
+        }
+        return cached ?: emptySet()
     }
 }

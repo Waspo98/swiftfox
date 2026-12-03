@@ -1,5 +1,8 @@
 package app.overbay.swiftfox.engine
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import app.overbay.swiftfox.features.omnibox.OmniboxEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -113,14 +116,41 @@ object NetworkErrorDiagnostics {
         }
     }
 
+    internal fun shouldRunDnsLookup(isPrivate: Boolean, hasInternetConnectivity: Boolean): Boolean =
+        !isPrivate && hasInternetConnectivity
+
+    fun isNetworkConnected(context: Context): Boolean = runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return@runCatching true
+        val active = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(true)
+
     suspend fun diagnose(
         url: String,
         description: String,
         baseClient: OkHttpClient,
-        runDirectProbe: Boolean
+        runDirectProbe: Boolean,
+        isPrivate: Boolean = false,
+        hasInternetConnectivity: Boolean = true
     ): ConnectionDiagnosticResult = withContext(Dispatchers.IO) {
         val rawHost = extractRawHost(url)
         if (rawHost.isBlank()) {
+            return@withContext ConnectionDiagnosticResult(
+                resolvedIps = emptyList(),
+                hasSinkholeOrLoopbackIp = false,
+                directProbeSummary = null
+            )
+        }
+        if (!hasInternetConnectivity) {
+            return@withContext ConnectionDiagnosticResult(
+                resolvedIps = emptyList(),
+                hasSinkholeOrLoopbackIp = false,
+                directProbeSummary = "Device appears offline"
+            )
+        }
+        if (isPrivate) {
             return@withContext ConnectionDiagnosticResult(
                 resolvedIps = emptyList(),
                 hasSinkholeOrLoopbackIp = false,

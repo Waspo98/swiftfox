@@ -31,6 +31,7 @@ import kotlinx.coroutines.withContext
 internal fun BrowserViewModel.observePersistence() {
     viewModelScope.launch {
         prefs.settingsFlow.collectLatest { newSettings ->
+            app.faviconRepository.allowExternalFaviconFallback = newSettings.allowExternalFaviconFallback
             val wasLoaded = _uiState.value.hasLoadedSettings
             val oldSettings = _uiState.value.settings
             val posture = _uiState.value.windowState.posture

@@ -704,7 +704,9 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                 url = url,
                 description = initialError.description,
                 baseClient = app.httpClient,
-                runDirectProbe = !targetTab.isPrivate
+                runDirectProbe = !targetTab.isPrivate,
+                isPrivate = targetTab.isPrivate,
+                hasInternetConnectivity = NetworkErrorDiagnostics.isNetworkConnected(app)
             )
             updateTab(tabId) { tab ->
                 val current = tab.loadError
@@ -954,6 +956,15 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
         if (_uiState.value.activeTabId == tabId) {
             _uiState.update { it.copy(contextMenuHit = hit) }
         }
+    }
+
+    override fun onDomFaviconsDiscovered(tabId: String, pageUrl: String, iconUrls: List<String>) {
+        val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        app.faviconRepository.recordDiscoveredDomIconUrls(
+            pageUrl = pageUrl,
+            iconUrls = iconUrls,
+            isPrivate = tab.isPrivate
+        )
     }
 
     override fun onZapperSelectionChanged(tabId: String, json: String) {

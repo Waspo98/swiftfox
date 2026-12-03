@@ -734,7 +734,7 @@ object ReaderHtmlParser {
                 val runs = collectRunsFromNodes(element.children)
                 val text = runs.joinToString("") { it.text }.trim()
                 if (text.isNotEmpty()) {
-                    blocks.add(ReaderBlock.Heading(id = nextId("h"), level = level, text = text))
+                    blocks.add(ReaderBlock.Heading(id = nextId("h"), level = level, text = text, runs = runs))
                 }
             }
             "p" -> {
@@ -748,9 +748,10 @@ object ReaderHtmlParser {
                 }
             }
             "blockquote" -> {
+                val runs = collectRunsFromNodes(element.children)
                 val text = collectQuoteText(element)
                 if (text.isNotEmpty()) {
-                    blocks.add(ReaderBlock.Quote(id = nextId("q"), text = text))
+                    blocks.add(ReaderBlock.Quote(id = nextId("q"), text = text, runs = runs))
                 }
             }
             "pre" -> {

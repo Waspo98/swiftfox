@@ -26,6 +26,9 @@ import app.overbay.swiftfox.data.db.ZappedRuleEntity
 import app.overbay.swiftfox.data.prefs.BrowserSettings
 import app.overbay.swiftfox.data.prefs.ExternalAppLinkPolicy
 import app.overbay.swiftfox.data.prefs.SiteMode
+import app.overbay.swiftfox.features.foldable.SiteModeResolver
+import app.overbay.swiftfox.features.foldable.FoldableWindowState
+import kotlinx.coroutines.CoroutineScope
 import app.overbay.swiftfox.engine.BackgroundMediaService
 import app.overbay.swiftfox.engine.BrowserSession
 import app.overbay.swiftfox.engine.ContextMenuHit
@@ -133,6 +136,33 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
     private val db = app.database
     private val prefs = app.preferencesRepository
     private val coordinator = app.sessionEngineCoordinator
+    private var windowState: FoldableWindowState = FoldableWindowState()
+    private var standaloneShimHandler: androidx.webkit.ScriptHandler? = null
+
+    fun updateWindowState(next: FoldableWindowState) {
+        if (windowState == next) return
+        val postureChanged = windowState.posture != next.posture
+        windowState = next
+        if (postureChanged) {
+            applyResolvedSettingsToSession(MAIN_TAB_ID, reloadIfModeChanged = true)
+        }
+    }
+
+    private fun pwaStateDiskKey(): String? =
+        _uiState.value.webApp?.id?.takeIf { it.isNotBlank() }?.let { "pwa_$it" }
+
+    private fun persistMainSessionStateAsync(detached: Boolean = false) {
+        val key = pwaStateDiskKey() ?: return
+        val session = mainSession?.takeUnless { it.isDestroyed } ?: return
+        val bundle = android.os.Bundle()
+        session.saveState(bundle)
+        if (bundle.isEmpty) return
+        val rawBytes = app.tabStateDiskStore.marshallBundle(bundle) ?: return
+        val scope = if (detached) CoroutineScope(Dispatchers.IO) else viewModelScope
+        scope.launch(Dispatchers.IO) {
+            app.tabStateDiskStore.saveMarshalledState(key, rawBytes, isPrivate = false)
+        }
+    }
 
     private val _uiState = MutableStateFlow(
         WebAppUiState(
@@ -650,7 +680,9 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
                     url = url,
                     description = initialError.description,
                     baseClient = app.httpClient,
-                    runDirectProbe = true
+                    runDirectProbe = true,
+                    isPrivate = false,
+                    hasInternetConnectivity = NetworkErrorDiagnostics.isNetworkConnected(app)
                 )
                 _uiState.update { state ->
                     val current = state.loadError
@@ -1200,6 +1232,7 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
         if (main != null) {
             val keepImportant = main.webView.allowBackgroundPlayback && main.webView.isMediaCurrentlyPlaying
             main.setRendererPriority(important = keepImportant)
+            persistMainSessionStateAsync()
         }
         popupSession?.takeUnless { it.isDestroyed }?.setRendererPriority(important = false)
     }
@@ -1224,9 +1257,11 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
             profileName = BrowserSession.DEFAULT_PROFILE_NAME,
             context = context,
             hostCallbacks = sessionCallbacks,
-            forceMobileViewport = true
+            forceMobileViewport = false
         )
         mainSession = created
+        runCatching { standaloneShimHandler?.remove() }
+        standaloneShimHandler = ScriptInjector.registerStandaloneDisplayModeShim(created.webView)
         syncGlobalPrepaintDark()
         applyResolvedSettingsToSession(MAIN_TAB_ID, reloadIfModeChanged = false)
         return created
@@ -1241,7 +1276,23 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
         val url = _uiState.value.webApp?.startUrl ?: return
         val session = mainSession?.takeUnless { it.isDestroyed } ?: return
         hasTriggeredInitialLoad = true
-        session.loadUrl(url)
+        val diskKey = pwaStateDiskKey()
+        if (diskKey != null && app.tabStateDiskStore.hasState(diskKey)) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val restored = app.tabStateDiskStore.loadStateBlocking(diskKey, isPrivate = false)
+                withContext(Dispatchers.Main) {
+                    if (!session.isDestroyed && mainSession === session && session.webView.url.isNullOrBlank()) {
+                        if (restored != null) {
+                            session.restoreState(restored)
+                        } else {
+                            session.loadUrl(url)
+                        }
+                    }
+                }
+            }
+        } else {
+            session.loadUrl(url)
+        }
     }
 
     fun getPopupSession(): BrowserSession? = popupSession?.takeUnless { it.isDestroyed }
@@ -1254,7 +1305,7 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
             profileName = BrowserSession.DEFAULT_PROFILE_NAME,
             context = boundHostContext,
             hostCallbacks = sessionCallbacks,
-            forceMobileViewport = true
+            forceMobileViewport = false
         )
         popupSession = created
         applyResolvedSettingsToSession(POPUP_TAB_ID, reloadIfModeChanged = false)
@@ -1836,8 +1887,13 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
         val url = if (tabId == POPUP_TAB_ID) state.popupUrl else state.currentUrl
         val host = OmniboxEngine.normalizeHost(OmniboxEngine.extractHost(url)).ifBlank { state.activeHost }
         val siteOverride = if (host.isNotBlank()) state.siteOverrides[host] else null
+        val resolvedMode = SiteModeResolver.resolve(
+            tabOverride = null,
+            siteOverride = siteOverride?.siteModeOverride?.let(SiteModeResolver::parseOrNull),
+            postureProfile = state.settings.profileFor(windowState.posture)
+        )
         session.applySiteOverrides(
-            mode = SiteMode.MOBILE,
+            mode = resolvedMode,
             customUserAgent = null,
             javascriptEnabled = siteOverride?.javascriptEnabled ?: true,
             cookiesEnabled = siteOverride?.cookiesEnabled ?: true,
@@ -1886,6 +1942,9 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         splashTimeoutJob?.cancel()
+        persistMainSessionStateAsync(detached = true)
+        runCatching { standaloneShimHandler?.remove() }
+        standaloneShimHandler = null
         popupSession?.destroy()
         popupSession = null
         mainSession?.destroy()

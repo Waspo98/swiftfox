@@ -16,6 +16,7 @@ mozillaComponents = "150.0"
 jna = "5.18.1"
 camerax = "1.5.3"
 zxingCore = "3.5.4"
+androidsvg = "1.4"
 serializationJson = "1.13.0"
 coroutines = "1.10.2"
 junit = "4.13.2"
@@ -61,6 +62,7 @@ androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.r
 androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
 androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxingCore" }
+androidsvg = { module = "com.caverock:androidsvg-aar", version.ref = "androidsvg" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serializationJson" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 

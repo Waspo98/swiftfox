@@ -370,9 +370,34 @@ class SwiftfoxWebViewClient(
             it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
         }
         if (isIntentScheme) {
-            parsed.replaceExtras(null as Bundle?)
+            parsed.replaceExtras(filterSafeScalarExtras(parsed.extras))
         }
         return parsed to safeFallback
+    }
+
+    internal fun isSafeScalarExtraValue(value: Any?): Boolean = when (value) {
+        is String, is Int, is Long, is Boolean, is Float, is Double, is CharSequence -> true
+        else -> false
+    }
+
+    @Suppress("DEPRECATION")
+    private fun filterSafeScalarExtras(source: Bundle?): Bundle? {
+        if (source == null || source.isEmpty) return null
+        val safe = Bundle()
+        for (key in source.keySet()) {
+            if (key == "browser_fallback_url") continue
+            val value = source.get(key) ?: continue
+            when (value) {
+                is String -> safe.putString(key, value)
+                is Int -> safe.putInt(key, value)
+                is Long -> safe.putLong(key, value)
+                is Boolean -> safe.putBoolean(key, value)
+                is Float -> safe.putFloat(key, value)
+                is Double -> safe.putDouble(key, value)
+                is CharSequence -> safe.putCharSequence(key, value)
+            }
+        }
+        return if (safe.isEmpty) null else safe
     }
 
     private fun loadFallbackUrlRespectingHttpsOnly(view: WebView, fallbackUrl: String) {

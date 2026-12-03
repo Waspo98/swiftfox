@@ -72,6 +72,7 @@ class PreferencesRepository(private val context: Context) {
         val CONFIRM_EXIT_ON_BACK = booleanPreferencesKey("confirm_exit_on_back")
         val TAB_AUTO_CLEAR_DURATION = stringPreferencesKey("tab_auto_clear_duration")
         val BACKGROUND_MEDIA = booleanPreferencesKey("background_media")
+        val ALLOW_EXTERNAL_FAVICON_FALLBACK = booleanPreferencesKey("allow_external_favicon_fallback")
         val PICTURE_IN_PICTURE = booleanPreferencesKey("picture_in_picture")
         val BLOCK_THIRD_PARTY_COOKIES = booleanPreferencesKey("block_third_party_cookies")
 
@@ -158,6 +159,7 @@ class PreferencesRepository(private val context: Context) {
                 backgroundMediaEnabled = prefs[Keys.BACKGROUND_MEDIA] ?: false,
                 pictureInPictureEnabled = prefs[Keys.PICTURE_IN_PICTURE] ?: false,
                 blockThirdPartyCookies = prefs[Keys.BLOCK_THIRD_PARTY_COOKIES] ?: false,
+                allowExternalFaviconFallback = prefs[Keys.ALLOW_EXTERNAL_FAVICON_FALLBACK] ?: false,
                 syncBookmarksEnabled = prefs[Keys.SYNC_BOOKMARKS] ?: true,
                 syncHistoryEnabled = prefs[Keys.SYNC_HISTORY] ?: true,
                 syncTabsEnabled = prefs[Keys.SYNC_TABS] ?: true,
@@ -350,6 +352,10 @@ class PreferencesRepository(private val context: Context) {
         editSyncedPref { it[Keys.BACKGROUND_MEDIA] = enabled }
     }
 
+    suspend fun setAllowExternalFaviconFallback(enabled: Boolean) {
+        editSyncedPref { it[Keys.ALLOW_EXTERNAL_FAVICON_FALLBACK] = enabled }
+    }
+
     suspend fun setPictureInPictureEnabled(enabled: Boolean) {
         editSyncedPref { it[Keys.PICTURE_IN_PICTURE] = enabled }
     }
@@ -405,6 +411,7 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.BACKGROUND_MEDIA] = synced.backgroundMediaEnabled
             it[Keys.PICTURE_IN_PICTURE] = synced.pictureInPictureEnabled
             it[Keys.BLOCK_THIRD_PARTY_COOKIES] = synced.blockThirdPartyCookies
+            it[Keys.ALLOW_EXTERNAL_FAVICON_FALLBACK] = synced.allowExternalFaviconFallback
             it[Keys.SWIFTFOX_SETTINGS_UPDATED_AT] = updatedAtMs
         }
     }

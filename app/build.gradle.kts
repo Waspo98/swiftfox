@@ -200,6 +200,7 @@ dependencies {
     }
 
     implementation(libs.okhttp)
+    implementation(libs.androidsvg)
     implementation(libs.mozilla.service.firefox.accounts) { excludeTestTransitives() }
     implementation(libs.mozilla.browser.storage.sync) { excludeTestTransitives() }
     // Required at compile & runtime: PlacesBookmarksStorage/PlacesHistoryStorage implement AutocompleteProvider

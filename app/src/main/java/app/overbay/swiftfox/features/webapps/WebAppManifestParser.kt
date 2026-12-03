@@ -284,7 +284,6 @@ object WebAppManifestParser {
         isRedirect: Boolean,
         hasGesture: Boolean
     ): Boolean {
-        if (isRedirect || !hasGesture) return true
         val uri = runCatching { URI(targetUrl.trim()) }.getOrNull() ?: return false
         val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
         if (OAUTH_HOST_SUFFIXES.any { host == it || host.endsWith(".$it") }) {
@@ -295,10 +294,17 @@ object WebAppManifestParser {
         if (OAUTH_PATH_FRAGMENTS.any { path.contains(it) }) {
             return true
         }
-        return query.contains("redirect_uri=") ||
+        if (query.contains("redirect_uri=") ||
             query.contains("client_id=") ||
             query.contains("response_type=") ||
             query.contains("samlrequest=")
+        ) {
+            return true
+        }
+        if (isRedirect && (path.endsWith("/callback") || path.contains("/callback/"))) {
+            return true
+        }
+        return false
     }
 
     fun normalizeCssColorHex(raw: String?): String? {

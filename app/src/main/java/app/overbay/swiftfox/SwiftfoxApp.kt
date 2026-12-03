@@ -124,6 +124,12 @@ class SwiftfoxApp : Application() {
 
     private var resolvedMaxWarmSessions: Int = 5
 
+    @androidx.annotation.OptIn(
+        markerClass = [
+            androidx.webkit.Profile.ExperimentalWarmUpRendererProcess::class,
+            androidx.webkit.WebViewCompat.ExperimentalAsyncStartUp::class
+        ]
+    )
     override fun onCreate() {
         super.onCreate()
         val memInfo = ActivityManager.MemoryInfo()
@@ -346,6 +352,7 @@ class SwiftfoxApp : Application() {
      * Speculatively preconnects to a high-confidence HTTPS origin on the Main thread
      * for non-private browsing when supported by the system WebView.
      */
+    @androidx.annotation.OptIn(markerClass = [androidx.webkit.Profile.ExperimentalPreconnect::class])
     fun preconnectOrigin(origin: String) {
         if (!origin.startsWith("https://", ignoreCase = true)) return
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) ||

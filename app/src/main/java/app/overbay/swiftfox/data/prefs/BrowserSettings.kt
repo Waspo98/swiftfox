@@ -259,6 +259,7 @@ data class BrowserSettings(
     val backgroundMediaEnabled: Boolean = false,
     val pictureInPictureEnabled: Boolean = false,
     val blockThirdPartyCookies: Boolean = false,
+    val allowExternalFaviconFallback: Boolean = false,
     val syncBookmarksEnabled: Boolean = true,
     val syncHistoryEnabled: Boolean = true,
     val syncTabsEnabled: Boolean = true,

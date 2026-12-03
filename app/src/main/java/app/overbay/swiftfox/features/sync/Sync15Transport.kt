@@ -58,6 +58,13 @@ internal class Sync15Transport(
 
     private val authCacheLock = Any()
     private var cachedAuth: CachedAuthContext? = null
+    @Volatile
+    private var backoffUntilMs: Long = 0L
+
+    fun remainingBackoffSeconds(nowMs: Long = System.currentTimeMillis()): Long {
+        val remMs = backoffUntilMs - nowMs
+        return if (remMs > 0L) (remMs + 999L) / 1000L else 0L
+    }
 
     fun invalidateAuthCache() {
         synchronized(authCacheLock) {
@@ -274,7 +281,8 @@ internal class Sync15Transport(
     suspend fun fetchCollectionWithLastModified(
         session: TokenServerSession,
         collection: String,
-        limit: Int = 2500
+        limit: Int = 2500,
+        newer: String? = null
     ): Pair<List<JsonObject>, String?> {
         var restarts = 0
         while (true) {
@@ -284,10 +292,12 @@ internal class Sync15Transport(
             var lastModified: String? = null
             var conflicted = false
             while (pages < 50) {
-                var path = "/storage/$collection?full=1&limit=$limit"
-                if (!offset.isNullOrBlank()) {
-                    path += "&offset=" + URLEncoder.encode(offset, "UTF-8").replace("+", "%20")
-                }
+                val path = buildCollectionPath(
+                    collection = collection,
+                    limit = limit,
+                    newer = newer,
+                    offset = offset
+                )
                 val headers = if (!offset.isNullOrBlank() && !lastModified.isNullOrBlank()) {
                     mapOf("X-If-Unmodified-Since" to lastModified)
                 } else {
@@ -522,6 +532,10 @@ internal class Sync15Transport(
 
     private suspend fun executeRaw(request: Request): HttpResult {
         coroutineContext.ensureActive()
+        val activeBackoffSec = remainingBackoffSeconds()
+        if (activeBackoffSec > 0L) {
+            throw IOException("Sync server backoff active (${activeBackoffSec}s remaining)")
+        }
         val call = noRedirectClient.newCall(request)
         val cancelHandle = coroutineContext[Job]?.invokeOnCompletion {
             call.cancel()
@@ -532,6 +546,18 @@ internal class Sync15Transport(
                 val headers = linkedMapOf<String, String>()
                 for (name in response.headers.names()) {
                     response.header(name)?.let { headers[name] = it }
+                }
+                val serverBackoffSec = parseBackoffSeconds(
+                    weaveBackoff = response.header("X-Weave-Backoff"),
+                    xBackoff = response.header("X-Backoff"),
+                    retryAfter = response.header("Retry-After"),
+                    httpCode = response.code
+                )
+                if (serverBackoffSec != null && serverBackoffSec > 0L) {
+                    val candidateUntil = System.currentTimeMillis() + serverBackoffSec * 1000L
+                    if (candidateUntil > backoffUntilMs) {
+                        backoffUntilMs = candidateUntil
+                    }
                 }
                 val contentLen = response.body.contentLength()
                 if (contentLen > MAX_SYNC_RESPONSE_BYTES) {
@@ -563,6 +589,36 @@ internal class Sync15Transport(
         private const val SYNC_15_TOKEN_SUFFIX = "/1.0/sync/1.5"
         private const val AUTH_CACHE_TTL_NANOS = 4L * 60L * 1_000_000_000L
         private const val MAX_SYNC_RESPONSE_BYTES = 32 * 1024 * 1024
+
+        internal fun buildCollectionPath(
+            collection: String,
+            limit: Int = 2500,
+            newer: String? = null,
+            offset: String? = null
+        ): String {
+            var path = "/storage/$collection?full=1&limit=$limit"
+            if (!newer.isNullOrBlank()) {
+                path += "&newer=" + URLEncoder.encode(newer.trim(), "UTF-8").replace("+", "%20")
+            }
+            if (!offset.isNullOrBlank()) {
+                path += "&offset=" + URLEncoder.encode(offset, "UTF-8").replace("+", "%20")
+            }
+            return path
+        }
+
+        internal fun parseBackoffSeconds(
+            weaveBackoff: String?,
+            xBackoff: String?,
+            retryAfter: String?,
+            httpCode: Int
+        ): Long? {
+            val weave = weaveBackoff?.trim()?.toDoubleOrNull()?.toLong()?.takeIf { it > 0L }
+            val xBack = xBackoff?.trim()?.toDoubleOrNull()?.toLong()?.takeIf { it > 0L }
+            val retry = retryAfter?.trim()?.toDoubleOrNull()?.toLong()?.takeIf { it > 0L }
+            val explicit = listOfNotNull(weave, xBack, retry).maxOrNull()
+            if (explicit != null) return explicit.coerceAtMost(86_400L)
+            return if (httpCode == 429 || httpCode == 503) 60L else null
+        }
         private const val DEFAULT_MAX_RECORD_PAYLOAD_BYTES = 2 * 1024 * 1024
         private const val DEFAULT_MAX_POST_RECORDS = 100
         private const val DEFAULT_MAX_POST_BYTES = 2 * 1024 * 1024

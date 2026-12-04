@@ -347,6 +347,7 @@ internal fun BrowserViewModel.startElementZapperImpl(accentHex: String = "#E86A1
     _uiState.update {
         it.copy(
             isFoldedSidebarOpen = false,
+            isShieldSheetOpen = false,
             isSiteRulesOpen = false,
             activeOverlay = BrowserOverlay.NONE,
             overlayBackStack = emptyList(),

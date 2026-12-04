@@ -34,7 +34,9 @@ sealed interface ReaderBlock {
         override val id: String,
         val url: String,
         val alt: String? = null,
-        val caption: String? = null
+        val caption: String? = null,
+        val widthDp: Int? = null,
+        val heightDp: Int? = null
     ) : ReaderBlock
     data class Table(
         override val id: String,

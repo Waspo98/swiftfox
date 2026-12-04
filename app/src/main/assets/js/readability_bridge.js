@@ -1,4 +1,31 @@
 (function (ReadabilityCtor) {
+  var CHROME_TAGS = {
+    NAV: true,
+    DIALOG: true,
+    MENU: true,
+    SELECT: true,
+    BUTTON: true,
+    FORM: true
+  };
+
+  var CHROME_ROLES = {
+    navigation: true,
+    menu: true,
+    menubar: true,
+    dialog: true,
+    alertdialog: true,
+    search: true,
+    banner: true,
+    contentinfo: true,
+    toolbar: true,
+    button: true,
+    tablist: true
+  };
+
+  var NOISE_CLASS_RE = /(?:^|[\s_-])(share|sharing|social[-_]?share|social[-_]?links|social[-_]?icons|post[-_]?share|entry[-_]?share|breadcrumb|breadcrumbs|scoreboard|score[-_]?ticker|game[-_]?ticker|ticker|navbar|nav[-_]?bar|site[-_]?nav|mobile[-_]?menu|dropdown[-_]?menu|popover|cookie[-_]?banner|newsletter[-_]?signup|author[-_]?avatar)(?:$|[\s_-])/i;
+
+  var ICON_IMG_RE = /(?:^|[\s_\/-])(icon|avatar|gravatar|emoji|smiley|share|social|badge|logo|crest|emblem|favicon)(?:$|[\s_\/.-])/i;
+
   function resolveRelativeUrl(rawUrl, baseUrl) {
     if (!rawUrl) return rawUrl;
     var trimmed = String(rawUrl).trim();
@@ -45,6 +72,231 @@
       }
     }
     return '';
+  }
+
+  function hasLazyImageSource(img) {
+    return !!(
+      img.getAttribute('data-src') ||
+      img.getAttribute('data-original') ||
+      img.getAttribute('data-lazy-src') ||
+      img.getAttribute('data-actualsrc') ||
+      img.getAttribute('data-srcset') ||
+      img.getAttribute('srcset') ||
+      (img.getAttribute('loading') || '').toLowerCase() === 'lazy'
+    );
+  }
+
+  function isProtectedArticleContainer(liveEl) {
+    if (!liveEl || liveEl.nodeType !== 1) return false;
+    var tag = liveEl.tagName;
+    if (tag === 'BODY' || tag === 'HTML' || tag === 'MAIN' || tag === 'ARTICLE') {
+      return true;
+    }
+    if (liveEl.querySelector && liveEl.querySelector('article, main, [itemprop="articleBody"]')) {
+      return true;
+    }
+    var ps = liveEl.querySelectorAll ? liveEl.querySelectorAll('p') : null;
+    if (ps && ps.length >= 2) {
+      var substantialCount = 0;
+      var totalLen = 0;
+      for (var i = 0; i < ps.length; i++) {
+        var tLen = (ps[i].textContent || '').trim().length;
+        if (tLen >= 80) {
+          substantialCount++;
+          totalLen += tLen;
+          if (substantialCount >= 2 && totalLen >= 250) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  function getElementClassAndId(el) {
+    var cls = '';
+    if (typeof el.className === 'string') {
+      cls = el.className;
+    } else if (el.getAttribute) {
+      cls = el.getAttribute('class') || '';
+    }
+    var id = el.id || '';
+    return (cls + ' ' + id).trim();
+  }
+
+  function isPlaceholderImageSrc(rawSrc) {
+    var src = (rawSrc || '').trim();
+    return !src || /^data:image\//i.test(src) || src === 'about:blank';
+  }
+
+  function pruneAndAnnotateClone(liveNode, cloneNode, viewportW) {
+    if (!liveNode || !cloneNode) return;
+    var liveChildren = liveNode.childNodes;
+    var cloneChildren = cloneNode.childNodes;
+    if (!liveChildren || !cloneChildren) return;
+    var count = Math.min(liveChildren.length, cloneChildren.length);
+
+    for (var i = count - 1; i >= 0; i--) {
+      var liveChild = liveChildren[i];
+      var cloneChild = cloneChildren[i];
+      if (!liveChild || !cloneChild || liveChild.nodeType !== 1 || cloneChild.nodeType !== 1) {
+        continue;
+      }
+
+      var tag = liveChild.tagName;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'IFRAME' || tag === 'SVG' || tag === 'TEMPLATE') {
+        if (cloneChild.parentNode) {
+          cloneChild.parentNode.removeChild(cloneChild);
+        }
+        continue;
+      }
+      if (tag === 'NOSCRIPT' || tag === 'SOURCE') {
+        continue;
+      }
+
+      var computed = null;
+      try {
+        computed = window.getComputedStyle ? window.getComputedStyle(liveChild) : null;
+      } catch (e) {
+        computed = null;
+      }
+
+      var rect = null;
+      try {
+        rect = liveChild.getBoundingClientRect ? liveChild.getBoundingClientRect() : null;
+      } catch (e) {
+        rect = null;
+      }
+
+      // 1) Remove elements hidden via computed CSS (e.g. collapsed dropdowns/scoreboards/drawers)
+      if (tag !== 'IMG' && tag !== 'PICTURE' && tag !== 'BR') {
+        var isCssHidden = computed && (
+          computed.display === 'none' ||
+          computed.visibility === 'hidden' ||
+          computed.visibility === 'collapse' ||
+          (computed.opacity === '0' && computed.pointerEvents === 'none')
+        );
+        var isCollapsedOverflow = computed && rect &&
+          (computed.overflow === 'hidden' || computed.overflowY === 'hidden' || computed.overflow === 'clip') &&
+          (rect.width <= 1 || rect.height <= 1);
+        var isZeroBox = rect && rect.width === 0 && rect.height === 0 &&
+          (!computed || computed.display !== 'contents') &&
+          !(liveChild.querySelector && liveChild.querySelector('img, picture'));
+        var isOffscreenDrawer = computed && rect && viewportW > 0 &&
+          (computed.position === 'fixed' || computed.position === 'absolute') &&
+          (rect.right <= -20 || rect.left >= viewportW + 20);
+
+        if ((isCssHidden || isCollapsedOverflow || isZeroBox || isOffscreenDrawer) &&
+          !isProtectedArticleContainer(liveChild)
+        ) {
+          if (cloneChild.parentNode) {
+            cloneChild.parentNode.removeChild(cloneChild);
+          }
+          continue;
+        }
+      }
+
+      // 2) Handle <img> elements using live rendered CSS dimensions
+      if (tag === 'IMG') {
+        if (computed && (computed.display === 'none' || computed.visibility === 'hidden')) {
+          if (cloneChild.parentNode) {
+            cloneChild.parentNode.removeChild(cloneChild);
+          }
+          continue;
+        }
+        var rawSrc = (liveChild.getAttribute('src') || '').trim();
+        var isUnloadedLazy = hasLazyImageSource(liveChild) &&
+          (isPlaceholderImageSrc(rawSrc) || !liveChild.complete || liveChild.naturalWidth === 0);
+        if (isUnloadedLazy) {
+          var lazyAttrW = parseInt(liveChild.getAttribute('width') || '', 10);
+          var lazyAttrH = parseInt(liveChild.getAttribute('height') || '', 10);
+          if (!isNaN(lazyAttrW) && !isNaN(lazyAttrH) && Math.max(lazyAttrW, lazyAttrH) <= 64) {
+            if (cloneChild.parentNode) {
+              cloneChild.parentNode.removeChild(cloneChild);
+            }
+          }
+          continue;
+        }
+
+        var w = rect ? Math.round(rect.width) : 0;
+        var h = rect ? Math.round(rect.height) : 0;
+        var imgMeta = (
+          getElementClassAndId(liveChild) + ' ' +
+          (liveChild.getAttribute('alt') || '') + ' ' +
+          rawSrc
+        ).toLowerCase();
+
+        if (w > 0 && h > 0) {
+          var maxDim = Math.max(w, h);
+          var minDim = Math.min(w, h);
+          var isTinyIcon = maxDim <= 72 || (minDim <= 36 && maxDim <= 200);
+          var isIconGraphic = maxDim <= 140 && ICON_IMG_RE.test(imgMeta);
+          var isSvgIcon = maxDim <= 140 && /\.svg(?:[?#]|$)/i.test(rawSrc);
+
+          if (isTinyIcon || isIconGraphic || isSvgIcon) {
+            if (cloneChild.parentNode) {
+              cloneChild.parentNode.removeChild(cloneChild);
+            }
+            continue;
+          }
+
+          cloneChild.setAttribute('data-sf-w', String(w));
+          cloneChild.setAttribute('data-sf-h', String(h));
+        } else {
+          var attrW = parseInt(liveChild.getAttribute('width') || '', 10);
+          var attrH = parseInt(liveChild.getAttribute('height') || '', 10);
+          if (!isNaN(attrW) && !isNaN(attrH) && Math.max(attrW, attrH) <= 64) {
+            if (cloneChild.parentNode) {
+              cloneChild.parentNode.removeChild(cloneChild);
+            }
+            continue;
+          }
+          if (liveChild.complete && liveChild.naturalWidth === 0 && !hasLazyImageSource(liveChild)) {
+            if (cloneChild.parentNode) {
+              cloneChild.parentNode.removeChild(cloneChild);
+            }
+            continue;
+          }
+        }
+        continue;
+      }
+
+      // 3) Remove non-article UI chrome, hidden attributes, and navigation/share widgets
+      var role = (liveChild.getAttribute('role') || '').trim().toLowerCase();
+      var isHiddenAttr = liveChild.hasAttribute('hidden') || liveChild.getAttribute('aria-hidden') === 'true';
+      var isChromeTag = !!CHROME_TAGS[tag];
+      var isChromeRole = !!CHROME_ROLES[role];
+      var isSiteHeaderOrFooter =
+        (tag === 'HEADER' || tag === 'FOOTER') &&
+        !(liveChild.closest && liveChild.closest('article')) &&
+        (tag === 'FOOTER' || !!(liveChild.querySelector && liveChild.querySelector('nav')) || !(liveChild.querySelector && liveChild.querySelector('h1')));
+
+      if (isHiddenAttr || isChromeTag || isChromeRole || isSiteHeaderOrFooter) {
+        if (!isProtectedArticleContainer(liveChild)) {
+          if (cloneChild.parentNode) {
+            cloneChild.parentNode.removeChild(cloneChild);
+          }
+          continue;
+        }
+      }
+
+      var classId = getElementClassAndId(liveChild);
+      if (classId && NOISE_CLASS_RE.test(classId)) {
+        var textLen = (liveChild.textContent || '').trim().length;
+        if (textLen < 600 &&
+          !(liveChild.querySelector && liveChild.querySelector('h1')) &&
+          !isProtectedArticleContainer(liveChild)
+        ) {
+          if (cloneChild.parentNode) {
+            cloneChild.parentNode.removeChild(cloneChild);
+          }
+          continue;
+        }
+      }
+
+      // Recurse into surviving children
+      pruneAndAnnotateClone(liveChild, cloneChild, viewportW);
+    }
   }
 
   function promoteLazyImages(root) {
@@ -168,6 +420,13 @@
 
       var clone = document.cloneNode(true);
       var baseUrl = document.baseURI || (window.location ? window.location.href : '');
+
+      // Prune CSS-hidden dropdowns, UI chrome, and tiny icons while stamping live CSS
+      // dimensions onto surviving images before Readability scores the detached clone.
+      if (document.body && clone.body) {
+        var viewportW = window.innerWidth || document.documentElement.clientWidth || 0;
+        pruneAndAnnotateClone(document.body, clone.body, viewportW);
+      }
 
       promoteLazyImages(clone);
 

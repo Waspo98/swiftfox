@@ -129,6 +129,7 @@ internal fun BrowserViewModel.applyTabSelectionTransition(
         } else {
             state.overlayBackStack
         },
+        isShieldSheetOpen = if (selectImmediately && dismissAllOverlays) false else state.isShieldSheetOpen,
         isSiteRulesOpen = if (selectImmediately && dismissAllOverlays) false else state.isSiteRulesOpen,
         isQrPairingOpen = if (selectImmediately && dismissAllOverlays) false else state.isQrPairingOpen,
         fxaAuthUrl = if (selectImmediately && dismissAllOverlays) null else state.fxaAuthUrl,

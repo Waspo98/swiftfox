@@ -676,6 +676,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleWorkspaceSidebar() = toggleWorkspaceSidebarImpl()
 
+    fun toggleShieldSheet(open: Boolean) = toggleShieldSheetImpl(open)
+
     fun toggleSiteRulesSheet(open: Boolean) = toggleSiteRulesSheetImpl(open)
 
     fun setOverlay(overlay: BrowserOverlay) = setOverlayImpl(overlay)

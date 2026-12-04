@@ -489,4 +489,61 @@ class ReaderHtmlParserTest {
         threads.forEach { it.join(10_000) }
         assertTrue("Unexpected thread errors: $errors", errors.isEmpty())
     }
+
+    @Test
+    fun filtersTinyRenderedIconsAndPreservesRenderedImageDimensions() {
+        val html = """
+            <p><img src="https://cdn.example.com/share.png" data-sf-w="24" data-sf-h="24" alt="Share" /></p>
+            <p><img src="https://cdn.example.com/team-badge.png" data-sf-w="44" data-sf-h="44" alt="Team" /></p>
+            <p><img src="https://cdn.example.com/thin-bar.png" data-sf-w="160" data-sf-h="24" alt="Sponsor" /></p>
+            <p><img src="https://cdn.example.com/tiny-attr.png" width="32" height="32" alt="Avatar" /></p>
+            <p><img src="https://cdn.example.com/decorative.png" aria-hidden="true" data-sf-w="300" data-sf-h="200" /></p>
+            <figure>
+              <img src="https://cdn.example.com/hero.jpg" data-sf-w="380" data-sf-h="240" alt="Hero photo" />
+              <figcaption>Main story photo</figcaption>
+            </figure>
+            <p><img src="https://cdn.example.com/inline-chart.png" data-sf-w="180" data-sf-h="120" alt="Chart" /></p>
+        """.trimIndent()
+
+        val images = ReaderHtmlParser.parse(html).filterIsInstance<ReaderBlock.Image>()
+        assertEquals(2, images.size)
+        assertEquals("https://cdn.example.com/hero.jpg", images[0].url)
+        assertEquals(380, images[0].widthDp)
+        assertEquals(240, images[0].heightDp)
+        assertEquals("Main story photo", images[0].caption)
+
+        assertEquals("https://cdn.example.com/inline-chart.png", images[1].url)
+        assertEquals(180, images[1].widthDp)
+        assertEquals(120, images[1].heightDp)
+    }
+
+    @Test
+    fun readerExtractorStripsSiteNameSuffixAndLeadingDuplicateMetadata() {
+        val extractor = ReaderExtractor(context = null)
+        val payload = """
+            {
+              "title": "MLB Lockout Day Two: Courts, Politicians - Bleacher Nation",
+              "byline": "Brett Taylor",
+              "siteName": "Bleacher Nation",
+              "htmlContent": "<h1>MLB Lockout Day Two: Courts, Politicians</h1><p>Brett Taylor</p><p>Dec 03, 2026</p><p>Dec 03, 2026</p><figure><img src=\"https://cdn.example.com/gates.jpg\" data-sf-w=\"360\" data-sf-h=\"220\" alt=\"Locked gates\" /></figure><p>No Winter Meetings. No Cubs Convention. It impacts more than just the fans, and the ripple effects are already showing up across the league.</p>",
+              "url": "https://www.bleachernation.com/cubs/2026/12/03/mlb-lockout-day-two/"
+            }
+        """.trimIndent()
+
+        val article = extractor.parseExtractionResult(payload)
+        assertNotNull(article)
+        assertEquals("MLB Lockout Day Two: Courts, Politicians", article?.title)
+        assertEquals("Bleacher Nation", article?.siteName)
+        assertEquals("Brett Taylor", article?.byline)
+
+        val blocks = article!!.blocks
+        assertEquals(3, blocks.size)
+        val dateBlock = blocks[0] as ReaderBlock.Paragraph
+        assertEquals("Dec 03, 2026", dateBlock.runs.joinToString("") { it.text })
+        val heroBlock = blocks[1] as ReaderBlock.Image
+        assertEquals("https://cdn.example.com/gates.jpg", heroBlock.url)
+        assertEquals(360, heroBlock.widthDp)
+        val bodyBlock = blocks[2] as ReaderBlock.Paragraph
+        assertTrue(bodyBlock.runs.joinToString("") { it.text }.startsWith("No Winter Meetings."))
+    }
 }

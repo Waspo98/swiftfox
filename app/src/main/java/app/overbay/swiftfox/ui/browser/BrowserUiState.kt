@@ -134,6 +134,7 @@ data class BrowserUiState(
     val isFoldedSidebarOpen: Boolean = false,
     val isUnfoldedRailExpanded: Boolean = true,
     val isOmniboxFocused: Boolean = false,
+    val isShieldSheetOpen: Boolean = false,
     val isSiteRulesOpen: Boolean = false,
     val activeOverlay: BrowserOverlay = BrowserOverlay.NONE,
     val activeSettingsCategory: SettingsCategory? = null,

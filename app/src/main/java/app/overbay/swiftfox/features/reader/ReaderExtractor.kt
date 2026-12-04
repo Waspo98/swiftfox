@@ -129,18 +129,27 @@ class ReaderExtractor(private val context: Context?) {
 
         val htmlContent = payload.htmlContent?.takeIf { it.isNotBlank() } ?: return null
         val articleUrl = payload.url?.trim().orEmpty()
-        val blocks = ReaderHtmlParser.parse(htmlContent, baseUrl = articleUrl.ifEmpty { null })
-        if (blocks.isEmpty()) return null
+        val rawBlocks = ReaderHtmlParser.parse(htmlContent, baseUrl = articleUrl.ifEmpty { null })
+        if (rawBlocks.isEmpty()) return null
+
+        val resolvedSiteName = payload.siteName?.replace(WHITESPACE_REGEX, " ")?.trim()?.takeIf { it.isNotEmpty() }
+        val rawTitle = payload.title?.replace(WHITESPACE_REGEX, " ")?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedTitle = stripSiteNameSuffix(rawTitle, resolvedSiteName)
+            ?: rawTitle
+            ?: resolvedSiteName
+            ?: "Article"
+        val resolvedByline = payload.byline?.replace(WHITESPACE_REGEX, " ")?.trim()?.takeIf { it.isNotEmpty() }
+
+        val blocks = trimLeadingDuplicateMetadata(
+            blocks = rawBlocks,
+            title = resolvedTitle,
+            byline = resolvedByline,
+            siteName = resolvedSiteName
+        ).ifEmpty { rawBlocks }
 
         val wordCount = (payload.wordCount ?: estimateWordCount(blocks)).coerceAtLeast(0)
         val readingTimeMinutes = (payload.readingTimeMinutes ?: (wordCount / 220f).roundToInt())
             .coerceAtLeast(1)
-
-        val resolvedSiteName = payload.siteName?.replace(WHITESPACE_REGEX, " ")?.trim()?.takeIf { it.isNotEmpty() }
-        val resolvedTitle = payload.title?.replace(WHITESPACE_REGEX, " ")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: resolvedSiteName
-            ?: "Article"
-        val resolvedByline = payload.byline?.replace(WHITESPACE_REGEX, " ")?.trim()?.takeIf { it.isNotEmpty() }
 
         return ReaderArticle(
             url = articleUrl,
@@ -152,6 +161,76 @@ class ReaderExtractor(private val context: Context?) {
             readingTimeMinutes = readingTimeMinutes
         )
     }
+
+    private fun stripSiteNameSuffix(title: String?, siteName: String?): String? {
+        if (title.isNullOrBlank() || siteName.isNullOrBlank()) return title
+        val separators = listOf(" - ", " | ", " \u2014 ", " \u2013 ", " \u00B7 ", " : ")
+        for (sep in separators) {
+            val suffix = sep + siteName
+            if (title.endsWith(suffix, ignoreCase = true)) {
+                val stripped = title.dropLast(suffix.length).trim()
+                if (stripped.length >= 6) return stripped
+            }
+        }
+        return title
+    }
+
+    private fun trimLeadingDuplicateMetadata(
+        blocks: List<ReaderBlock>,
+        title: String,
+        byline: String?,
+        siteName: String?
+    ): List<ReaderBlock> {
+        if (blocks.size <= 1) return blocks
+        val normalizedMeta = buildSet {
+            add(normalizeMetaKey(title))
+            byline?.let { add(normalizeMetaKey(it)) }
+            siteName?.let { add(normalizeMetaKey(it)) }
+        }.filterTo(mutableSetOf()) { it.isNotEmpty() }
+
+        val seenLeadingShortLines = mutableSetOf<String>()
+        val result = ArrayList<ReaderBlock>(blocks.size)
+        var reachedBody = false
+
+        for (i in blocks.indices) {
+            val block = blocks[i]
+            if (reachedBody || i >= 8) {
+                result.add(block)
+                continue
+            }
+            when (block) {
+                is ReaderBlock.Heading -> {
+                    val key = normalizeMetaKey(block.text)
+                    if (key in normalizedMeta) continue
+                    result.add(block)
+                }
+                is ReaderBlock.Paragraph -> {
+                    val text = block.runs.joinToString("") { it.text }.trim()
+                    if (text.length >= 90) {
+                        reachedBody = true
+                        result.add(block)
+                    } else {
+                        val key = normalizeMetaKey(text)
+                        if (key.isEmpty() || key in normalizedMeta) continue
+                        // Deduplicate repeated short leading metadata lines (e.g. duplicate date stamps)
+                        if (text.length <= 48 && !seenLeadingShortLines.add(key)) continue
+                        result.add(block)
+                    }
+                }
+                is ReaderBlock.Image -> {
+                    result.add(block)
+                }
+                else -> {
+                    reachedBody = true
+                    result.add(block)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun normalizeMetaKey(text: String): String =
+        text.replace(WHITESPACE_REGEX, " ").trim().lowercase(java.util.Locale.ROOT)
 
     private fun estimateWordCount(blocks: List<ReaderBlock>): Int {
         var total = 0

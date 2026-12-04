@@ -230,6 +230,7 @@ internal fun BrowserViewModel.focusOmniboxImpl(
         it.copy(
             isOmniboxFocused = true,
             isFoldedSidebarOpen = false,
+            isShieldSheetOpen = false,
             isSiteRulesOpen = false
         )
     }
@@ -257,6 +258,7 @@ internal fun BrowserViewModel.openSearchSettingsImpl() {
             activeSettingsCategory = SettingsCategory.SEARCH_GESTURES,
             overlayBackStack = emptyList(),
             isFoldedSidebarOpen = false,
+            isShieldSheetOpen = false,
             isSiteRulesOpen = false,
             isOmniboxFocused = false
         )
@@ -446,10 +448,26 @@ internal fun BrowserViewModel.toggleWorkspaceSidebarImpl() {
     }
 }
 
+internal fun BrowserViewModel.toggleShieldSheetImpl(open: Boolean) {
+    if (open) {
+        syncActiveTabProgressAndBlocked()
+    }
+    _uiState.update {
+        it.copy(
+            isShieldSheetOpen = open,
+            isSiteRulesOpen = if (open) false else it.isSiteRulesOpen,
+            isFoldedSidebarOpen = if (open) false else it.isFoldedSidebarOpen,
+            activeOverlay = if (open) BrowserOverlay.NONE else it.activeOverlay,
+            overlayBackStack = if (open) emptyList() else it.overlayBackStack
+        )
+    }
+}
+
 internal fun BrowserViewModel.toggleSiteRulesSheetImpl(open: Boolean) {
     _uiState.update {
         it.copy(
             isSiteRulesOpen = open,
+            isShieldSheetOpen = if (open) false else it.isShieldSheetOpen,
             isFoldedSidebarOpen = if (open) false else it.isFoldedSidebarOpen,
             activeOverlay = if (open) BrowserOverlay.NONE else it.activeOverlay,
             overlayBackStack = if (open) emptyList() else it.overlayBackStack
@@ -569,6 +587,7 @@ internal fun BrowserViewModel.setOverlayImpl(overlay: BrowserOverlay) {
             activeSettingsCategory = if (preserveSettingsCategory) current.activeSettingsCategory else null,
             overlayBackStack = nextStack,
             isFoldedSidebarOpen = if (overlay != BrowserOverlay.NONE) false else current.isFoldedSidebarOpen,
+            isShieldSheetOpen = false,
             isSiteRulesOpen = false,
             isOmniboxFocused = false
         )
@@ -651,6 +670,7 @@ internal fun BrowserViewModel.openInstallWebAppSheetImpl() {
                 ),
                 activeOverlay = BrowserOverlay.NONE,
                 overlayBackStack = emptyList(),
+                isShieldSheetOpen = false,
                 isSiteRulesOpen = false,
                 isFoldedSidebarOpen = false
             )
@@ -675,6 +695,7 @@ internal fun BrowserViewModel.openInstallWebAppSheetImpl() {
             installSheetCandidate = fallback,
             activeOverlay = BrowserOverlay.NONE,
             overlayBackStack = emptyList(),
+            isShieldSheetOpen = false,
             isSiteRulesOpen = false,
             isFoldedSidebarOpen = false
         )

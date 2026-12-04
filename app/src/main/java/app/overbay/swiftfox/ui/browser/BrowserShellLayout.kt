@@ -130,6 +130,7 @@ internal fun BrowserShellLayout(
     onDismissLoadError: () -> Unit = {},
     onOpenReaderMode: () -> Unit,
     onInstallWebApp: () -> Unit = {},
+    onOpenSiteShield: () -> Unit = {},
     onOpenTabSwitcher: () -> Unit,
     onOpenSettings: () -> Unit,
     onSwitchAdjacentTab: (Int) -> Unit,
@@ -384,6 +385,7 @@ internal fun BrowserShellLayout(
                                     onReloadOrStop = onReloadOrStop,
                                     onOpenReaderMode = onOpenReaderMode,
                                     onInstallWebApp = onInstallWebApp,
+                                    onOpenSiteShield = onOpenSiteShield,
                                     onOpenSettings = onOpenSettings,
                                     onOpenTabSwitcher = onOpenTabSwitcher,
                                     onSwitchAdjacentTab = onSwitchAdjacentTab
@@ -410,6 +412,7 @@ internal fun BrowserShellLayout(
                                         onReloadOrStop = onReloadOrStop,
                                         onOpenReaderMode = onOpenReaderMode,
                                         onInstallWebApp = onInstallWebApp,
+                                        onOpenSiteShield = onOpenSiteShield,
                                         onOpenSettings = onOpenSettings,
                                         onOpenTabSwitcher = onOpenTabSwitcher,
                                         onSwitchAdjacentTab = onSwitchAdjacentTab
@@ -464,6 +467,7 @@ internal fun BrowserShellLayout(
                                     onReloadOrStop = onReloadOrStop,
                                     onOpenReaderMode = onOpenReaderMode,
                                     onInstallWebApp = onInstallWebApp,
+                                    onOpenSiteShield = onOpenSiteShield,
                                     onOpenSettings = onOpenSettings,
                                     onOpenTabSwitcher = onOpenTabSwitcher,
                                     onSwitchAdjacentTab = onSwitchAdjacentTab

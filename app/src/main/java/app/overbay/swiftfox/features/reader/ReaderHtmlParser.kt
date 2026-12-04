@@ -1166,12 +1166,36 @@ object ReaderHtmlParser {
         )
         val url = candidates.firstNotNullOfOrNull { sanitizeHttpUrl(it) } ?: return null
 
-        // Skip 1x1 or 2x2 tracking pixels
+        // Skip hidden/decorative images
+        if (img.attrs["aria-hidden"].equals("true", ignoreCase = true) ||
+            img.attrs["role"].equals("presentation", ignoreCase = true)
+        ) {
+            return null
+        }
+
+        // Skip 1x1 or 2x2 tracking pixels and tiny UI icons/avatars
+        val renderedWidthDp = img.attrs["data-sf-w"]?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+        val renderedHeightDp = img.attrs["data-sf-h"]?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+        if (renderedWidthDp != null && renderedHeightDp != null) {
+            val maxRendered = maxOf(renderedWidthDp, renderedHeightDp)
+            val minRendered = minOf(renderedWidthDp, renderedHeightDp)
+            if (maxRendered <= 72 || (minRendered <= 36 && maxRendered <= 200)) {
+                return null
+            }
+        }
+
         val widthPx = img.attrs["width"]?.trim()?.removeSuffix("px")?.toIntOrNull()
         val heightPx = img.attrs["height"]?.trim()?.removeSuffix("px")?.toIntOrNull()
         if ((widthPx != null && widthPx <= 2) || (heightPx != null && heightPx <= 2)) {
             return null
         }
+        if (renderedWidthDp == null && renderedHeightDp == null &&
+            widthPx != null && heightPx != null &&
+            maxOf(widthPx, heightPx) <= 48
+        ) {
+            return null
+        }
+
         val lowerUrl = url.lowercase(java.util.Locale.ROOT)
         if (lowerUrl.contains("1x1.") || lowerUrl.endsWith("/pixel.gif") || lowerUrl.endsWith("/spacer.gif")) {
             return null
@@ -1182,7 +1206,9 @@ object ReaderHtmlParser {
             id = nextId("img"),
             url = url,
             alt = alt,
-            caption = caption
+            caption = caption,
+            widthDp = renderedWidthDp ?: widthPx?.takeIf { it > 0 },
+            heightDp = renderedHeightDp ?: heightPx?.takeIf { it > 0 }
         )
     }
 

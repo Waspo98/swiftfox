@@ -123,6 +123,7 @@ internal fun FullOmniboxToolbar(
     onReloadOrStop: () -> Unit,
     onOpenReaderMode: () -> Unit,
     onInstallWebApp: () -> Unit,
+    onOpenSiteShield: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenTabSwitcher: () -> Unit,
     onSwitchAdjacentTab: (Int) -> Unit,
@@ -307,32 +308,58 @@ internal fun FullOmniboxToolbar(
                             !activeTab.isStartPage &&
                             !showStopButton &&
                             activeTab.isReaderAvailable
+                        val canOpenSiteShield = activeTab != null &&
+                            !activeTab.isStartPage &&
+                            activeTab.displayHost.isNotBlank()
+                        val isShieldPaused = !state.settings.adblockEnabled ||
+                            state.activeSiteOverride?.adblockDisabled == true
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(
-                                    start = 12.dp,
+                                    start = if (canOpenSiteShield) 2.dp else 12.dp,
                                     end = if (showReaderButton || showStopButton || showInstallPwaButton) 4.dp else 12.dp
                                 ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Shield / security indicator lit with Fox Amber
-                            Icon(
-                                imageVector = when {
-                                    isPrivate -> Icons.Rounded.Shield
-                                    activeTab == null || activeTab.isStartPage -> Icons.Rounded.Search
-                                    activeTab.isSecureHttps -> Icons.Rounded.Security
-                                    else -> Icons.Rounded.LockOpen
-                                },
-                                contentDescription = "Site security",
-                                tint = if (isPrivate) {
-                                    foxColors.privateAccent
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                                modifier = Modifier.size(18.dp)
-                            )
+                            if (canOpenSiteShield) {
+                                IconButton(
+                                    onClick = onOpenSiteShield,
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = when {
+                                            isPrivate -> Icons.Rounded.Shield
+                                            activeTab.isSecureHttps -> Icons.Rounded.Security
+                                            else -> Icons.Rounded.LockOpen
+                                        },
+                                        contentDescription = if (isShieldPaused) {
+                                            "Site shield (paused)"
+                                        } else {
+                                            "Site shield and security"
+                                        },
+                                        tint = when {
+                                            !activeTab.isSecureHttps -> MaterialTheme.colorScheme.error
+                                            isShieldPaused -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                            isPrivate -> foxColors.privateAccent
+                                            else -> MaterialTheme.colorScheme.primary
+                                        },
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = if (isPrivate) Icons.Rounded.Shield else Icons.Rounded.Search,
+                                    contentDescription = "Search",
+                                    tint = if (isPrivate) {
+                                        foxColors.privateAccent
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
 
                             Text(
                                 text = when {
@@ -341,11 +368,7 @@ internal fun FullOmniboxToolbar(
                                     else -> activeTab.displayHost
                                 },
                                 style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = if (activeTab != null && !activeTab.isStartPage) {
-                                        FontWeight.Medium
-                                    } else {
-                                        FontWeight.Normal
-                                    }
+                                    fontWeight = FontWeight.Normal
                                 ),
                                 color = if (activeTab != null && !activeTab.isStartPage) {
                                     MaterialTheme.colorScheme.onSurface
@@ -362,7 +385,9 @@ internal fun FullOmniboxToolbar(
                                     imageVector = Icons.Rounded.DesktopWindows,
                                     contentDescription = "Desktop view active",
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier
+                                        .padding(start = 8.dp)
+                                        .size(16.dp)
                                 )
                             }
 
@@ -378,6 +403,10 @@ internal fun FullOmniboxToolbar(
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
+                            }
+
+                            if (showInstallPwaButton && showReaderButton) {
+                                Spacer(Modifier.width(8.dp))
                             }
 
                             if (showReaderButton) {

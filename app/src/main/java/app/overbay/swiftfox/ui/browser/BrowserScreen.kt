@@ -83,6 +83,7 @@ import app.overbay.swiftfox.ui.settings.HistoryOverlay
 import app.overbay.swiftfox.ui.settings.SettingsScreen
 import app.overbay.swiftfox.ui.settings.UserscriptsOverlay
 import app.overbay.swiftfox.ui.sheets.SiteRulesSheet
+import app.overbay.swiftfox.ui.sheets.SiteShieldSheet
 import app.overbay.swiftfox.ui.sync.FxAAuthWebViewOverlay
 import app.overbay.swiftfox.ui.sync.QrPairingOverlay
 import app.overbay.swiftfox.ui.sync.SyncOverlay
@@ -113,11 +114,15 @@ fun BrowserScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val activeTab = state.activeTab
+    val isShieldSheetVisible = state.isShieldSheetOpen &&
+        activeTab != null &&
+        !activeTab.isStartPage &&
+        activeTab.displayHost.isNotBlank()
     val isSiteRulesVisible = state.isSiteRulesOpen &&
         activeTab != null &&
         !activeTab.isStartPage &&
         activeTab.displayHost.isNotBlank()
-    val isModalSheetShowing = isSiteRulesVisible
+    val isModalSheetShowing = isShieldSheetVisible || isSiteRulesVisible
 
     LaunchedEffect(state.snackbarId, state.snackbarMessage, isModalSheetShowing) {
         val msg = state.snackbarMessage
@@ -160,6 +165,7 @@ fun BrowserScreen(
         state.zapper.isActive ||
         state.isReaderLoading ||
         state.readerArticle != null ||
+        state.isShieldSheetOpen ||
         state.isSiteRulesOpen ||
         state.isOmniboxFocused ||
         state.activeOverlay != BrowserOverlay.NONE ||
@@ -174,6 +180,7 @@ fun BrowserScreen(
             state.isFullscreenVideo -> onExitFullscreenVideo()
             state.fxaAuthUrl != null -> viewModel.cancelFxAAuth()
             state.isQrPairingOpen -> viewModel.closeQrPairing()
+            state.isShieldSheetOpen -> viewModel.toggleShieldSheet(false)
             state.isSiteRulesOpen -> viewModel.toggleSiteRulesSheet(false)
             state.isOmniboxFocused -> viewModel.dismissOmnibox()
             state.isReaderLoading -> viewModel.cancelReaderLoading()
@@ -242,6 +249,7 @@ fun BrowserScreen(
         activeTab == null ||
         activeTab.isStartPage ||
         isAnyFullscreenOverlayOpen ||
+        state.isShieldSheetOpen ||
         state.isSiteRulesOpen ||
         state.isFoldedSidebarOpen ||
         state.findInPage.visible ||
@@ -481,6 +489,7 @@ fun BrowserScreen(
             onDismissLoadError = { viewModel.dismissActiveLoadError() },
             onOpenReaderMode = { viewModel.openReaderMode() },
             onInstallWebApp = { viewModel.openInstallWebAppSheet() },
+            onOpenSiteShield = { viewModel.toggleShieldSheet(true) },
             onOpenTabSwitcher = { viewModel.setOverlay(BrowserOverlay.TAB_SWITCHER) },
             onOpenSettings = { viewModel.setOverlay(BrowserOverlay.SETTINGS) },
             onSwitchAdjacentTab = { dir -> viewModel.switchAdjacentTab(dir) },
@@ -946,6 +955,61 @@ fun BrowserScreen(
                 isPrivate = activeTab?.isPrivate == true || state.isPrivateView,
                 onMarkNavigationClose = { omniboxClosedByNavigation = true },
                 viewModel = viewModel
+            )
+        }
+
+        // Compact Site Shield Popover Sheet
+        if (isShieldSheetVisible) {
+            val shieldTab = activeTab
+            val blockedCount by viewModel.activeTabBlockedCount.collectAsStateWithLifecycle()
+            val zappedRules by viewModel.zappedRulesFlow.collectAsStateWithLifecycle()
+            val host = remember(shieldTab.displayHost) {
+                OmniboxEngine.normalizeHost(shieldTab.displayHost)
+            }
+            val persistentRulesForHost = remember(zappedRules, host) {
+                zappedRules.filter { it.host.equals(host, ignoreCase = true) }
+            }
+            val privateHostRules = state.privateZappedRules[host]
+            val zappedRuleCount = remember(shieldTab.isPrivate, persistentRulesForHost, privateHostRules) {
+                if (shieldTab.isPrivate) {
+                    (persistentRulesForHost + privateHostRules.orEmpty())
+                        .distinctBy { it.id }
+                        .size
+                } else {
+                    persistentRulesForHost.size
+                }
+            }
+            SiteShieldSheet(
+                host = host,
+                url = shieldTab.url,
+                isSecureHttps = shieldTab.isSecureHttps,
+                isPrivate = shieldTab.isPrivate,
+                blockedCount = blockedCount,
+                override = state.activeSiteOverride,
+                zappedRuleCount = zappedRuleCount,
+                globalAdblockEnabled = state.settings.adblockEnabled,
+                isNativeRust = state.adblockStatus.isNativeRust,
+                onDismiss = {
+                    viewModel.clearSnackbar()
+                    viewModel.toggleShieldSheet(false)
+                },
+                onSetAdblockDisabled = { viewModel.setSiteAdblockDisabled(host, it) },
+                onOpenSiteRules = {
+                    viewModel.clearSnackbar()
+                    viewModel.toggleSiteRulesSheet(true)
+                },
+                onCopyUrl = {
+                    val (clean, stripped) = viewModel.getCleanSharePayload(shieldTab.url)
+                        ?: (shieldTab.url to 0)
+                    onCopyText(clean)
+                    viewModel.toggleShieldSheet(false)
+                    viewModel.showSnackbar(
+                        if (stripped > 0) "Copied clean link ($stripped trackers removed)" else "URL copied"
+                    )
+                },
+                snackbarMessage = state.snackbarMessage,
+                snackbarId = state.snackbarId,
+                onClearSnackbar = { viewModel.clearSnackbar() }
             )
         }
 

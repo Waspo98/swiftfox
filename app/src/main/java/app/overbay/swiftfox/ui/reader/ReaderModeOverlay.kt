@@ -1019,34 +1019,42 @@ private fun ReaderImageBlock(
         return
     }
 
+    val bmp = loadedBitmap
+    val renderedWidthDp = block.widthDp?.takeIf { it > 0 }?.dp
+    val renderedHeightDp = block.heightDp?.takeIf { it > 0 }?.dp
+    val isCompactGraphic = (renderedWidthDp != null && renderedWidthDp < 260.dp) ||
+        (bmp != null && bmp.width < 240 && bmp.height < 240)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
+        horizontalAlignment = if (isCompactGraphic) Alignment.CenterHorizontally else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Surface(
             shape = ReaderCardShape,
             color = palette.surfaceContainerLow,
             border = BorderStroke(1.dp, palette.outlineVariant.copy(alpha = 0.35f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = if (isCompactGraphic) Modifier else Modifier.fillMaxWidth()
         ) {
-            val bmp = loadedBitmap
             if (bmp != null) {
                 val naturalWidthDp = with(density) { bmp.width.toDp() }
-                val isSmallInlineImage = bmp.width < 240 && bmp.height < 240
+                val targetWidthDp = renderedWidthDp ?: naturalWidthDp
+                val targetMaxHeightDp = renderedHeightDp?.coerceIn(64.dp, 320.dp) ?: 260.dp
                 Box(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = if (isCompactGraphic) Modifier else Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
                         bitmap = bmp,
                         contentDescription = block.alt ?: block.caption ?: "Article image",
                         contentScale = ContentScale.Fit,
-                        modifier = if (isSmallInlineImage) {
+                        modifier = if (isCompactGraphic) {
                             Modifier
-                                .widthIn(max = naturalWidthDp.coerceAtLeast(48.dp))
-                                .padding(12.dp)
+                                .widthIn(max = targetWidthDp.coerceIn(64.dp, 260.dp))
+                                .heightIn(max = targetMaxHeightDp)
+                                .padding(10.dp)
                         } else {
                             Modifier
                                 .fillMaxWidth()
@@ -1056,9 +1064,15 @@ private fun ReaderImageBlock(
                 }
             } else {
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(160.dp),
+                    modifier = if (isCompactGraphic && renderedWidthDp != null) {
+                        Modifier
+                            .width(renderedWidthDp.coerceIn(80.dp, 260.dp))
+                            .height(renderedHeightDp?.coerceIn(80.dp, 200.dp) ?: 100.dp)
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .height(160.dp)
+                    },
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(

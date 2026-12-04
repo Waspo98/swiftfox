@@ -118,7 +118,9 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
             val newTotal = blockedCountByTab
                 .computeIfAbsent(tabId) { AtomicInteger(0) }
                 .incrementAndGet()
-            if (state.activeTabId == tabId && state.activeOverlay == BrowserOverlay.SETTINGS) {
+            if (state.activeTabId == tabId &&
+                (state.activeOverlay == BrowserOverlay.SETTINGS || state.isShieldSheetOpen)
+            ) {
                 scheduleActiveBlockedCountFlush()
             } else if (state.activeTabId == tabId && newTotal == 1) {
                 _activeTabBlockedCount.value = 1

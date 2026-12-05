@@ -1026,10 +1026,20 @@ object ScriptInjector {
         return handlers
     }
 
+    internal fun wrapMainFrameOnly(rawJs: String): String {
+        if (rawJs.isBlank()) return ""
+        return buildString(rawJs.length + 64) {
+            append("(function(){\n")
+            append("if (window !== window.top) return;\n")
+            append(rawJs)
+            append("\n})();")
+        }
+    }
+
     /**
      * Proactively registers enabled `@run-at document-start` userscripts across `*` origins
-     * (guarded by each script's compiled URL matcher) so they execute at true document-start
-     * even on the very first visit to an origin.
+     * (guarded to top-level frames and each script's compiled URL matcher) so they execute at
+     * true document-start even on the very first visit to an origin.
      */
     fun registerProactiveDocumentStartUserscripts(
         webView: WebView,
@@ -1044,15 +1054,17 @@ object ScriptInjector {
             return emptyList()
         }
         val handlers = mutableListOf<ScriptHandler>()
-        if (gmShimInitJs.isNotBlank()) {
+        val guardedShim = wrapMainFrameOnly(gmShimInitJs)
+        if (guardedShim.isNotBlank()) {
             runCatching {
-                WebViewCompat.addDocumentStartJavaScript(webView, gmShimInitJs, setOf("*"))
+                WebViewCompat.addDocumentStartJavaScript(webView, guardedShim, setOf("*"))
             }.getOrNull()?.let { handlers.add(it) }
         }
         documentStartSnippets.forEach { snippet ->
-            if (snippet.isNotBlank()) {
+            val guardedSnippet = wrapMainFrameOnly(snippet)
+            if (guardedSnippet.isNotBlank()) {
                 runCatching {
-                    WebViewCompat.addDocumentStartJavaScript(webView, snippet, setOf("*"))
+                    WebViewCompat.addDocumentStartJavaScript(webView, guardedSnippet, setOf("*"))
                 }.getOrNull()?.let { handlers.add(it) }
             }
         }
@@ -1179,6 +1191,7 @@ object ScriptInjector {
         zapperController: ZapperController,
         docStartUserscripts: List<Pair<UserscriptEntity, Map<String, String>>>,
         userscriptBridge: UserscriptBridge,
+        skipIfClaimedRuntime: Pair<String, String>? = null,
         isDestroyed: () -> Boolean = { false }
     ) {
         if (isDestroyed()) return
@@ -1204,7 +1217,8 @@ object ScriptInjector {
                 scriptsWithStorage = docStartUserscripts,
                 runAt = UserscriptRunAt.DOCUMENT_START,
                 bridgeToken = tokens.gmToken,
-                runtimeKey = tokens.gmKey
+                runtimeKey = tokens.gmKey,
+                skipIfClaimedRuntime = skipIfClaimedRuntime
             ).forEach { snippet ->
                 webView.evaluateJavascript(snippet, null)
             }

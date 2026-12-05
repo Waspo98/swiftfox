@@ -909,24 +909,31 @@ class BrowserSession(
             "gm" -> {
                 val isProactiveRuntime = token.isNotEmpty() && token == proactiveGmToken && token != curTokens.gmToken
                 if (token.isEmpty() || (token != curTokens.gmToken && !isProactiveRuntime)) return
-                if (committedOrigin == null || msgOrigin != committedOrigin) return
+                val effectivePageUrl = resolveGmMessagePageUrl(
+                    sourceOriginRaw = sourceOriginRaw,
+                    reportedPageUrl = obj.optString("pageUrl", ""),
+                    committedUrl = committedUrl,
+                    lastRequestedUrl = webViewClient.lastRequestedMainFrameUrl,
+                    liveWebViewUrl = webView.url.orEmpty(),
+                    isProactiveRuntime = isProactiveRuntime
+                ) ?: return
                 when (obj.optString("action")) {
                     "setValue" -> callbackProxy.onUserscriptSetValue(
                         tabId = tabId,
-                        pageUrl = committedUrl,
+                        pageUrl = effectivePageUrl,
                         scriptId = obj.optString("scriptId", ""),
                         key = obj.optString("key", ""),
                         valueJson = obj.optString("valueJson", "")
                     )
                     "deleteValue" -> callbackProxy.onUserscriptDeleteValue(
                         tabId = tabId,
-                        pageUrl = committedUrl,
+                        pageUrl = effectivePageUrl,
                         scriptId = obj.optString("scriptId", ""),
                         key = obj.optString("key", "")
                     )
                     "xhr" -> callbackProxy.onUserscriptXmlHttpRequest(
                         tabId = tabId,
-                        pageUrl = committedUrl,
+                        pageUrl = effectivePageUrl,
                         scriptId = obj.optString("scriptId", ""),
                         reqId = obj.optString("reqId", ""),
                         requestJson = obj.optString("requestJson", ""),
@@ -1814,6 +1821,49 @@ class BrowserSession(
             val suffix = match.groupValues[2]
             val full = if (suffix.isNotEmpty()) "$major$suffix" else "$major.0.0.0"
             return major to full
+        }
+
+        /**
+         * Validates a main-frame `gm` channel message origin and resolves the authoritative page URL.
+         * Proactive `@run-at document-start` scripts execute at document commit before
+         * `WebViewClient.onPageStarted` updates `committedMainFrameUrl`, so they may match
+         * `lastRequestedMainFrameUrl` or `webView.url` in addition to `committedUrl`.
+         */
+        internal fun resolveGmMessagePageUrl(
+            sourceOriginRaw: String,
+            reportedPageUrl: String,
+            committedUrl: String,
+            lastRequestedUrl: String,
+            liveWebViewUrl: String,
+            isProactiveRuntime: Boolean
+        ): String? {
+            val msgOrigin = ScriptInjector.extractOrigin(sourceOriginRaw) ?: return null
+            val committedOrigin = ScriptInjector.extractOrigin(committedUrl)
+            val originAllowed = when {
+                committedOrigin != null && msgOrigin == committedOrigin -> true
+                isProactiveRuntime -> {
+                    val requestedOrigin = ScriptInjector.extractOrigin(lastRequestedUrl)
+                    val liveOrigin = ScriptInjector.extractOrigin(liveWebViewUrl)
+                    (requestedOrigin != null && msgOrigin == requestedOrigin) ||
+                        (liveOrigin != null && msgOrigin == liveOrigin)
+                }
+                else -> false
+            }
+            if (!originAllowed) return null
+            val cleanReported = reportedPageUrl.trim()
+            if (cleanReported.isNotEmpty() && ScriptInjector.extractOrigin(cleanReported) == msgOrigin) {
+                return cleanReported
+            }
+            if (committedOrigin == msgOrigin && committedUrl.isNotBlank()) {
+                return committedUrl
+            }
+            if (ScriptInjector.extractOrigin(lastRequestedUrl) == msgOrigin && lastRequestedUrl.isNotBlank()) {
+                return lastRequestedUrl
+            }
+            if (ScriptInjector.extractOrigin(liveWebViewUrl) == msgOrigin && liveWebViewUrl.isNotBlank()) {
+                return liveWebViewUrl
+            }
+            return null
         }
 
         /**

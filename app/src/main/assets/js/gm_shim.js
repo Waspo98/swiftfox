@@ -22,7 +22,14 @@
       : null;
 
   function postGm(action, fields) {
-    const payload = nativeObjectAssign({ channel: 'gm', token: bridgeToken, action: action }, fields);
+    let pageUrl = '';
+    try {
+      pageUrl = window.location && window.location.href ? String(window.location.href) : '';
+    } catch (_e) {}
+    const payload = nativeObjectAssign(
+      { channel: 'gm', token: bridgeToken, action: action, pageUrl: pageUrl },
+      fields
+    );
     if (boundPostMessage) {
       boundPostMessage(nativeJsonStringify(payload));
       return true;
@@ -49,6 +56,14 @@
     }
     ranScripts[k] = true;
     return true;
+  }
+
+  function hasRun(token, runKey) {
+    if (!bridgeToken || token !== bridgeToken) {
+      return false;
+    }
+    const k = String(runKey || '');
+    return !!(k && k !== '__proto__' && ranScripts[k]);
   }
 
   function cloneStorage(initialStorage) {
@@ -198,16 +213,6 @@
 
     function implAddStyle(css) {
       const cssText = css == null ? '' : String(css);
-      try {
-        if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in document) {
-          const sheet = new CSSStyleSheet();
-          if (typeof sheet.replaceSync === 'function') {
-            sheet.replaceSync(cssText);
-            document.adoptedStyleSheets = document.adoptedStyleSheets.concat([sheet]);
-            return sheet;
-          }
-        }
-      } catch (_e) {}
       const style = document.createElement('style');
       style.setAttribute('data-swiftfox-style', '1');
       style.textContent = cssText;
@@ -473,6 +478,7 @@
 
   const runtimeApi = nativeObjectFreeze({
     claimRun: claimRun,
+    hasRun: hasRun,
     createApi: createApi,
     resolveXhr: resolveXhr
   });

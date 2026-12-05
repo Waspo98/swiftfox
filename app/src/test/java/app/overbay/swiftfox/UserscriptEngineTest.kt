@@ -253,6 +253,68 @@ class UserscriptEngineTest {
         ).single()
         assertTrue(idleJs.contains("setTimeout(function() {"))
         assertTrue(idleJs.contains("}, 0);"))
+
+        val fallbackJs = bridge.buildPerScriptSnippets(
+            scriptsWithStorage = listOf(entity to storage),
+            runAt = UserscriptRunAt.DOCUMENT_START,
+            bridgeToken = "tok-1",
+            runtimeKey = "rk1",
+            skipIfClaimedRuntime = "__sfGmPro_abc" to "pro-tok-1"
+        ).single()
+        assertTrue(fallbackJs.contains("window[\"__sfGmPro_abc\"]"))
+        assertTrue(fallbackJs.contains("hasRun(\"pro-tok-1\""))
+    }
+
+    @Test
+    fun proactiveMainFrameGuardAndPreCommitGmUrlResolutionWorkCleanly() {
+        val guarded = app.overbay.swiftfox.engine.ScriptInjector.wrapMainFrameOnly("console.log(1);")
+        assertTrue(guarded.contains("if (window !== window.top) return;"))
+        assertTrue(guarded.contains("console.log(1);"))
+
+        // Pre-onPageStarted proactive GM call: committedUrl is still previous origin,
+        // lastRequestedUrl is the navigating origin, reportedPageUrl matches sourceOrigin.
+        val resolvedPreCommit = app.overbay.swiftfox.engine.BrowserSession.resolveGmMessagePageUrl(
+            sourceOriginRaw = "https://www.washingtonpost.com",
+            reportedPageUrl = "https://www.washingtonpost.com/politics/2026/story/",
+            committedUrl = "https://www.google.com/search?q=wapo",
+            lastRequestedUrl = "https://www.washingtonpost.com/politics/2026/story/",
+            liveWebViewUrl = "",
+            isProactiveRuntime = true
+        )
+        assertEquals("https://www.washingtonpost.com/politics/2026/story/", resolvedPreCommit)
+
+        // Spoofed cross-origin reportedPageUrl is ignored and falls back to verified requested URL
+        val resolvedSpoof = app.overbay.swiftfox.engine.BrowserSession.resolveGmMessagePageUrl(
+            sourceOriginRaw = "https://www.washingtonpost.com",
+            reportedPageUrl = "https://evil.example.com/fake",
+            committedUrl = "",
+            lastRequestedUrl = "https://www.washingtonpost.com/article",
+            liveWebViewUrl = "",
+            isProactiveRuntime = true
+        )
+        assertEquals("https://www.washingtonpost.com/article", resolvedSpoof)
+
+        // Non-proactive runtime must still match committed origin strictly
+        val rejectedUncommitted = app.overbay.swiftfox.engine.BrowserSession.resolveGmMessagePageUrl(
+            sourceOriginRaw = "https://www.washingtonpost.com",
+            reportedPageUrl = "https://www.washingtonpost.com/article",
+            committedUrl = "https://www.google.com/",
+            lastRequestedUrl = "https://www.washingtonpost.com/article",
+            liveWebViewUrl = "",
+            isProactiveRuntime = false
+        )
+        assertEquals(null, rejectedUncommitted)
+    }
+
+    @Test
+    fun gmShimExposesHasRunPageUrlAndReturnsStyleElement() {
+        val shimFile = java.io.File("src/main/assets/js/gm_shim.js")
+        val shimSource = shimFile.readText()
+        assertTrue(shimSource.contains("function hasRun("))
+        assertTrue(shimSource.contains("hasRun: hasRun"))
+        assertTrue(shimSource.contains("pageUrl:"))
+        assertFalse(shimSource.contains("adoptedStyleSheets"))
+        assertTrue(shimSource.contains("document.createElement('style')"))
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

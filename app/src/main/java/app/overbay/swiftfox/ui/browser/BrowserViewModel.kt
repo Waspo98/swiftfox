@@ -43,6 +43,7 @@ import app.overbay.swiftfox.engine.BackgroundMediaService
 import app.overbay.swiftfox.engine.BrowserSession
 import app.overbay.swiftfox.engine.GlobalPrepaintDarkConfig
 import app.overbay.swiftfox.engine.SessionHostCallbacks
+import app.overbay.swiftfox.features.userscripts.UserscriptRunAt
 import app.overbay.swiftfox.features.foldable.FoldableWindowState
 import app.overbay.swiftfox.features.foldable.SiteModeResolver
 import app.overbay.swiftfox.features.icons.CustomIconSpec
@@ -380,10 +381,35 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         pool.clearAllDocumentStartScripts()
     }
 
+    @Volatile
+    internal var cachedProactiveDocStartScripts: List<Pair<UserscriptEntity, Map<String, String>>> = emptyList()
+
+    @Volatile
+    internal var proactiveDocStartCacheLoaded: Boolean = false
+
     fun setUserscriptsEnabled(enabled: Boolean) = viewModelScope.launch {
         prefs.setUserscriptsEnabled(enabled)
         pool.clearAllDocumentStartScripts()
         syncProactiveDocumentStartUserscripts(enabledOverride = enabled)
+    }
+
+    internal fun applyProactiveDocumentStartUserscriptsToSession(
+        session: BrowserSession,
+        enabled: Boolean = _uiState.value.settings.userscriptsEnabled
+    ) {
+        if (!enabled || session.isPrivate || cachedProactiveDocStartScripts.isEmpty()) {
+            session.updateProactiveDocumentStartUserscripts("", emptyList())
+            return
+        }
+        val gmShim = app.userscriptBridge.buildShimInitScript(session.proactiveGmToken, session.proactiveGmKey)
+        val snippets = app.userscriptBridge.buildPerScriptSnippets(
+            scriptsWithStorage = cachedProactiveDocStartScripts,
+            runAt = UserscriptRunAt.DOCUMENT_START,
+            bridgeToken = session.proactiveGmToken,
+            runtimeKey = session.proactiveGmKey,
+            includeUrlGuard = true
+        )
+        session.updateProactiveDocumentStartUserscripts(gmShim, snippets)
     }
 
     internal fun syncProactiveDocumentStartUserscripts(enabledOverride: Boolean? = null) {
@@ -396,6 +422,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 emptyList()
             }
+            cachedProactiveDocStartScripts = scripts
+            proactiveDocStartCacheLoaded = true
             pool.updateAllProactiveDocumentStartUserscripts(
                 enabled = enabled,
                 scriptsWithStorage = scripts,

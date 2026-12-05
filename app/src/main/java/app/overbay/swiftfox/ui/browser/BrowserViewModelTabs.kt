@@ -55,6 +55,7 @@ internal fun BrowserViewModel.ensureSessionImpl(tab: BrowserTabUi, context: Cont
                 created.updateSubframeDarkReaderRuntime(initialSubframeDarkEnabled, app.darkReaderInjector)
             }
             created.updateGlobalPrepaintDarkScript(initialPrepaintScript)
+            applyProactiveDocumentStartUserscriptsToSession(created)
             applySettingsToSession(
                 tab = tab,
                 session = created,
@@ -65,12 +66,15 @@ internal fun BrowserViewModel.ensureSessionImpl(tab: BrowserTabUi, context: Cont
         },
         onDiskRestoreFailed = { restoredSession ->
             if (!tab.isStartPage && !tab.isPopupWindow && restoredSession.webView.url.isNullOrBlank()) {
-                syncProactiveDocumentStartUserscripts()
+                applyProactiveDocumentStartUserscriptsToSession(restoredSession)
                 val target = resolveHttpsOnlyForProgrammaticLoad(tab.id, tab.url, restoredSession)
                 restoredSession.loadUrl(target)
             }
         }
     )
+    if (!existed && !tab.isPrivate && _uiState.value.settings.userscriptsEnabled && !proactiveDocStartCacheLoaded) {
+        syncProactiveDocumentStartUserscripts()
+    }
     session.applySurfaceBackground(initialDarkSurface, initialAmoledSurface)
     if (!initialSubframeDarkEnabled || subframeRuntimeReady) {
         session.updateSubframeDarkReaderRuntime(initialSubframeDarkEnabled, app.darkReaderInjector)
@@ -84,7 +88,6 @@ internal fun BrowserViewModel.ensureSessionImpl(tab: BrowserTabUi, context: Cont
         session.webViewClient.registerProgrammaticHttpsUpgrade(upgraded, originalHttp)
     }
     if (!existed && !tab.isStartPage && !tab.isPopupWindow && !pool.isDiskRestorePending(tab.id) && session.webView.url.isNullOrBlank()) {
-        syncProactiveDocumentStartUserscripts()
         val target = resolveHttpsOnlyForProgrammaticLoad(tab.id, tab.url, session)
         session.loadUrl(target)
     }

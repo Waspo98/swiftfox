@@ -267,6 +267,10 @@ class AdblockEngine private constructor(
             "empty" -> return "xmlhttprequest"
         }
 
+        if (headerIgnoreCase(headers, "X-Requested-With").equals("XMLHttpRequest", ignoreCase = true)) {
+            return "xmlhttprequest"
+        }
+
         val accept = headerIgnoreCase(headers, "Accept")?.lowercase(Locale.ROOT).orEmpty()
         if (accept.isNotBlank() && accept != "*/*") {
             when {
@@ -278,6 +282,7 @@ class AdblockEngine private constructor(
                 accept.contains("font/") || accept.contains("application/font") -> return "font"
                 accept.contains("video/") || accept.contains("audio/") -> return "media"
                 accept.contains("javascript") -> return "script"
+                accept.contains("application/json") || accept.contains("application/graphql") -> return "xmlhttprequest"
             }
         }
 
@@ -288,7 +293,7 @@ class AdblockEngine private constructor(
             "png", "jpg", "jpeg", "webp", "gif", "svg", "ico", "avif" -> "image"
             "woff", "woff2", "ttf", "otf", "eot" -> "font"
             "mp4", "webm", "m3u8", "mpd", "mp3", "ogg" -> "media"
-            else -> "other"
+            else -> if (accept == "*/*") "xmlhttprequest" else "other"
         }
     }
 

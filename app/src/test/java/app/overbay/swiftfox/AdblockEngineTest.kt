@@ -593,4 +593,38 @@ class AdblockEngineTest {
             app.overbay.swiftfox.engine.SwiftfoxWebViewClient.decodeSurrogateDataUri(null)
         )
     }
+
+    @Test
+    fun infersXmlHttpRequestWhenSecFetchDestAbsentOnWebView() {
+        val engine = AdblockEngine.createForTesting("")
+        assertEquals(
+            "xmlhttprequest",
+            engine.inferResourceType(
+                "https://www.nytimes.com/svc/onsite-messaging/query",
+                mapOf("Accept" to "*/*")
+            )
+        )
+        assertEquals(
+            "xmlhttprequest",
+            engine.inferResourceType(
+                "https://api.example.com/v1/meter",
+                mapOf("Accept" to "application/json, text/plain, */*")
+            )
+        )
+        assertEquals(
+            "xmlhttprequest",
+            engine.inferResourceType(
+                "https://meter-svc.nytimes.com/meter.js",
+                mapOf("X-Requested-With" to "XMLHttpRequest", "Accept" to "*/*")
+            )
+        )
+        // Regular script tag with .js extension and Accept: */* must remain script
+        assertEquals(
+            "script",
+            engine.inferResourceType(
+                "https://cdn.example.com/app.js",
+                mapOf("Accept" to "*/*")
+            )
+        )
+    }
 }

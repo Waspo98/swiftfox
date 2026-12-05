@@ -130,11 +130,20 @@ class UserscriptBridge internal constructor(
         runAt: UserscriptRunAt,
         bridgeToken: String = "",
         runtimeKey: String = DEFAULT_RUNTIME_KEY,
-        includeUrlGuard: Boolean = false
+        includeUrlGuard: Boolean = false,
+        skipIfClaimedRuntime: Pair<String, String>? = null
     ): List<String> {
         if (scriptsWithStorage.isEmpty()) return emptyList()
         val tokenLit = escapeJsLineTerminators(json.encodeToString(bridgeToken))
         val runtimeKeyLit = escapeJsLineTerminators(json.encodeToString(runtimeKey))
+        val skipRuntimeKeyLit = skipIfClaimedRuntime
+            ?.first
+            ?.takeIf { it.isNotBlank() && it != runtimeKey }
+            ?.let { escapeJsLineTerminators(json.encodeToString(it)) }
+        val skipRuntimeTokenLit = skipIfClaimedRuntime
+            ?.second
+            ?.takeIf { it.isNotBlank() }
+            ?.let { escapeJsLineTerminators(json.encodeToString(it)) }
 
         return scriptsWithStorage.map { (script, storage) ->
             val matches = UserscriptParser.decodeStringList(script.matchesJson)
@@ -184,8 +193,14 @@ class UserscriptBridge internal constructor(
                     append(urlGuardJs)
                 }
                 append("    var __sfRunUrl = (window.location ? (window.location.origin + window.location.pathname + window.location.search) : '');\n")
+                append("    var __sfFullRunKey = ").append(runKeyLit).append(" + ':' + __sfRunUrl;\n")
+                if (skipRuntimeKeyLit != null && skipRuntimeTokenLit != null) {
+                    append("    var __sfProRt = window[").append(skipRuntimeKeyLit).append("];\n")
+                    append("    if (__sfProRt && typeof __sfProRt.hasRun === 'function' && __sfProRt.hasRun(")
+                    append(skipRuntimeTokenLit).append(", __sfFullRunKey)) return;\n")
+                }
                 append("    if (typeof __sfRt.claimRun === 'function' && !__sfRt.claimRun(")
-                append(tokenLit).append(", ").append(runKeyLit).append(" + ':' + __sfRunUrl)) return;\n")
+                append(tokenLit).append(", __sfFullRunKey)) return;\n")
                 append("    var __sfApi = __sfRt.createApi(")
                 append(tokenLit).append(", ")
                 append(scriptIdLit).append(", ")

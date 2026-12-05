@@ -289,14 +289,14 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                 if (liveUrl.isNotBlank() && liveUrl != url) {
                     return@withContext
                 }
-                val skipRedundantDocStartUserscripts = !tabIsPrivate && session.hasProactiveDocumentStartUserscripts
+                val skipRedundantDocStartRegistration = !tabIsPrivate && session.hasProactiveDocumentStartUserscripts
                 session.updateDocumentStartScripts(
                     origin = expectedOrigin,
                     cosmeticCss = payload.cosmetic.css,
                     cosmeticScriptletJs = payload.cosmetic.injectedScript,
                     zappedCss = payload.zappedCss,
-                    gmShimInitJs = if (skipRedundantDocStartUserscripts) "" else payload.gmShimInitJs,
-                    documentStartUserscriptSnippets = if (skipRedundantDocStartUserscripts) {
+                    gmShimInitJs = if (skipRedundantDocStartRegistration) "" else payload.gmShimInitJs,
+                    documentStartUserscriptSnippets = if (skipRedundantDocStartRegistration) {
                         emptyList()
                     } else {
                         payload.docStartSnippets
@@ -308,12 +308,13 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                     cosmetic = payload.cosmetic,
                     zappedRules = payload.zappedRules,
                     zapperController = app.zapperController,
-                    docStartUserscripts = if (skipRedundantDocStartUserscripts) {
-                        emptyList()
-                    } else {
-                        payload.docStartUserscripts
-                    },
+                    docStartUserscripts = payload.docStartUserscripts,
                     userscriptBridge = app.userscriptBridge,
+                    skipIfClaimedRuntime = if (!tabIsPrivate) {
+                        session.proactiveGmKey to session.proactiveGmToken
+                    } else {
+                        null
+                    },
                     isDestroyed = { session.isDestroyed }
                 )
             }

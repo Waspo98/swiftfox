@@ -438,7 +438,12 @@ internal fun BrowserViewModel.scheduleSpaNavigationRefresh(tabId: String, url: S
                 scriptsWithStorage = docStart,
                 runAt = UserscriptRunAt.DOCUMENT_START,
                 bridgeToken = tokens.gmToken,
-                runtimeKey = tokens.gmKey
+                runtimeKey = tokens.gmKey,
+                skipIfClaimedRuntime = if (!tabIsPrivate) {
+                    session.proactiveGmKey to session.proactiveGmToken
+                } else {
+                    null
+                }
             ).forEach { session.evaluateJavascript(it) }
             app.userscriptBridge.buildPerScriptSnippets(
                 scriptsWithStorage = docEnd,

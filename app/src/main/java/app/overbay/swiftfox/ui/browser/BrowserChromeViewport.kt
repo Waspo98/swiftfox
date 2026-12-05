@@ -118,7 +118,7 @@ internal fun BrowserChromeViewportLayout(
             if (topBarH > 0) {
                 topBarPlaceable.placeRelativeWithLayer(0, viewportTop) {
                     val p = collapseProgressProvider().coerceIn(0f, 1f)
-                    translationY = computeWebViewTranslationYPx(topBarH, p) - topBarH
+                    translationY = computeWebViewTranslationYPx(topBarH, bottomBarH, p) - topBarH
                 }
             }
             if (statusH > 0) {
@@ -131,8 +131,7 @@ internal fun BrowserChromeViewportLayout(
             if (bottomBarH > 0) {
                 bottomBarPlaceable.placeRelativeWithLayer(0, maxH - bottomBarH) {
                     val p = collapseProgressProvider().coerceIn(0f, 1f)
-                    val effectiveP = if (p >= FULL_COLLAPSE_EPSILON) 1f else p
-                    translationY = bottomBarH * effectiveP
+                    translationY = computeBottomBarTranslationYPx(topBarH, bottomBarH, p)
                 }
             }
         }
@@ -232,11 +231,11 @@ internal class ToolbarCollapseBridge(
         snapshotFlushQueuedOnFrame = false
     }
 
-    fun effectiveTravelDistancePx(): Float = when {
-        topBarHeightPx > 0 -> topBarHeightPx.toFloat()
-        bottomBarHeightPx > 0 -> bottomBarHeightPx.toFloat()
-        else -> sideRailTravelPx
-    }
+    fun effectiveTravelDistancePx(): Float = computeCollapseTravelDistancePx(
+        topBarHeightPx = topBarHeightPx,
+        bottomBarHeightPx = bottomBarHeightPx,
+        sideRailTravelPx = sideRailTravelPx
+    )
 
     fun minScrollableOverflowPx(): Int =
         (topBarHeightPx + bottomBarHeightPx + minExtraOverflowPx).coerceAtLeast(minScrollableFloorPx)
@@ -553,35 +552,112 @@ internal class VerticalDragGestureState(private val touchSlop: Int) {
     }
 }
 
+internal const val STAGGER_RASTER_BUFFER_PX = 24
+
 internal enum class ViewportHeightMode {
-    /** Resting expanded or mid-collapse with a top bar: inset by both bars to avoid mid-drag WebView relayouts. */
+    /** Resting expanded: inset by both bars so fixed web footers stay above the bottom bar. */
     INSET_BOTH,
-    /** Full viewport height: active once top-bar translationY reaches 0f (or when no top bar exists). */
+    /** Phase 1 (top bar translating with ty > 0): inset by top bar only so WebView never overhangs. */
+    INSET_TOP_ONLY,
+    /** Phase 2 / fully collapsed / bottom-only (ty == 0): full viewport height with zero overhang. */
     FULL
+}
+
+internal fun computeBottomBarPhase1OverlapPx(
+    topBarHeightPx: Int,
+    bottomBarHeightPx: Int
+): Int {
+    if (topBarHeightPx <= 0 || bottomBarHeightPx <= 0) return 0
+    return (bottomBarHeightPx - topBarHeightPx - STAGGER_RASTER_BUFFER_PX).coerceAtLeast(0)
+}
+
+internal fun computeCollapseTravelDistancePx(
+    topBarHeightPx: Int,
+    bottomBarHeightPx: Int,
+    sideRailTravelPx: Float
+): Float = when {
+    topBarHeightPx > 0 && bottomBarHeightPx > 0 -> {
+        val overlap = computeBottomBarPhase1OverlapPx(topBarHeightPx, bottomBarHeightPx)
+        (topBarHeightPx + (bottomBarHeightPx - overlap)).toFloat()
+    }
+    topBarHeightPx > 0 -> topBarHeightPx.toFloat()
+    bottomBarHeightPx > 0 -> bottomBarHeightPx.toFloat()
+    else -> sideRailTravelPx
+}
+
+internal fun computeTopBarCollapseSplitProgress(
+    topBarHeightPx: Int,
+    bottomBarHeightPx: Int
+): Float {
+    if (topBarHeightPx <= 0) return 0f
+    if (bottomBarHeightPx <= 0) return 1f
+    val overlap = computeBottomBarPhase1OverlapPx(topBarHeightPx, bottomBarHeightPx)
+    val total = topBarHeightPx + (bottomBarHeightPx - overlap)
+    if (total <= 0) return 1f
+    return (topBarHeightPx.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+}
+
+internal fun computeTopBarCollapseProgress(
+    topBarHeightPx: Int,
+    bottomBarHeightPx: Int,
+    collapseProgress: Float
+): Float {
+    if (topBarHeightPx <= 0) return 1f
+    val p = collapseProgress.coerceIn(0f, 1f)
+    if (p >= FULL_COLLAPSE_EPSILON) return 1f
+    val split = computeTopBarCollapseSplitProgress(topBarHeightPx, bottomBarHeightPx)
+    if (split <= 0f) return 1f
+    val topP = (p / split).coerceIn(0f, 1f)
+    return if (topP >= FULL_COLLAPSE_EPSILON) 1f else topP
+}
+
+internal fun computeBottomBarTranslationYPx(
+    topBarHeightPx: Int,
+    bottomBarHeightPx: Int,
+    collapseProgress: Float
+): Float {
+    if (bottomBarHeightPx <= 0) return 0f
+    val p = collapseProgress.coerceIn(0f, 1f)
+    if (p >= FULL_COLLAPSE_EPSILON) return bottomBarHeightPx.toFloat()
+    if (topBarHeightPx <= 0) return bottomBarHeightPx * p
+
+    val split = computeTopBarCollapseSplitProgress(topBarHeightPx, bottomBarHeightPx)
+    val overlap = computeBottomBarPhase1OverlapPx(topBarHeightPx, bottomBarHeightPx).toFloat()
+    return if (p <= split) {
+        val phase1 = if (split > 0f) (p / split).coerceIn(0f, 1f) else 1f
+        overlap * phase1
+    } else {
+        val phase2 = if (split < 1f) ((p - split) / (1f - split)).coerceIn(0f, 1f) else 1f
+        overlap + (bottomBarHeightPx - overlap) * phase2
+    }
 }
 
 internal fun resolveViewportHeightMode(
     topBarHeightPx: Int,
+    bottomBarHeightPx: Int,
     collapseProgress: Float,
     expandedViewport: Boolean
 ): ViewportHeightMode {
     if (!expandedViewport) return ViewportHeightMode.INSET_BOTH
     val p = collapseProgress.coerceIn(0f, 1f)
-    return if (topBarHeightPx <= 0 || p >= FULL_COLLAPSE_EPSILON) {
+    if (topBarHeightPx <= 0) return ViewportHeightMode.FULL
+    val topP = computeTopBarCollapseProgress(topBarHeightPx, bottomBarHeightPx, p)
+    return if (topP >= FULL_COLLAPSE_EPSILON) {
         ViewportHeightMode.FULL
     } else {
-        ViewportHeightMode.INSET_BOTH
+        ViewportHeightMode.INSET_TOP_ONLY
     }
 }
 
 internal fun computeWebViewTranslationYPx(
     topBarHeightPx: Int,
+    bottomBarHeightPx: Int,
     collapseProgress: Float
 ): Float {
     if (topBarHeightPx <= 0) return 0f
-    val p = collapseProgress.coerceIn(0f, 1f)
-    if (p >= FULL_COLLAPSE_EPSILON) return 0f
-    return topBarHeightPx * (1f - p)
+    val topP = computeTopBarCollapseProgress(topBarHeightPx, bottomBarHeightPx, collapseProgress)
+    if (topP >= FULL_COLLAPSE_EPSILON) return 0f
+    return topBarHeightPx * (1f - topP)
 }
 
 internal fun computeWebViewHeightInsetPx(
@@ -590,6 +666,7 @@ internal fun computeWebViewHeightInsetPx(
     mode: ViewportHeightMode
 ): Int = when (mode) {
     ViewportHeightMode.FULL -> 0
+    ViewportHeightMode.INSET_TOP_ONLY -> topBarHeightPx.coerceAtLeast(0)
     ViewportHeightMode.INSET_BOTH -> (topBarHeightPx + bottomBarHeightPx).coerceAtLeast(0)
 }
 
@@ -716,6 +793,7 @@ internal class WebViewContainer(context: Context) : FrameLayout(context), FrameC
         val clampedProgress = collapseProgress.coerceIn(0f, 1f)
         val nextMode = resolveViewportHeightMode(
             topBarHeightPx = topBarHeightPx,
+            bottomBarHeightPx = bottomBarHeightPx,
             collapseProgress = clampedProgress,
             expandedViewport = expandedViewport
         )
@@ -748,7 +826,11 @@ internal class WebViewContainer(context: Context) : FrameLayout(context), FrameC
 
     private fun syncChildTranslation() {
         val child = getChildAt(0) ?: return
-        val targetTy = computeWebViewTranslationYPx(topBarHeightPx, currentCollapseProgress)
+        val targetTy = computeWebViewTranslationYPx(
+            topBarHeightPx = topBarHeightPx,
+            bottomBarHeightPx = bottomBarHeightPx,
+            collapseProgress = currentCollapseProgress
+        )
         if (child.translationY != targetTy) {
             child.translationY = targetTy
         }
@@ -852,12 +934,13 @@ internal class WebViewContainer(context: Context) : FrameLayout(context), FrameC
                             onPullToRefreshProgress?.invoke(nextPullPx, nextPullPx > 0f)
                         }
                         if (!pullHandled && !pullClaimedTouch && nextPullPx <= 0.5f) {
-                            val consumedPx = dragCallback(result.rawDy, childWebView)
+                            val prevTy = childWebView.translationY
+                            dragCallback(result.rawDy, childWebView)
                             // Sync child translationY synchronously BEFORE super.dispatchTouchEvent
                             // so Android transforms ev into childWebView with zero frame lag.
                             syncChildTranslation()
                             gestureState.lastMoveShiftedWebView =
-                                topBarHeightPx > 0 && abs(consumedPx) > 0.5f
+                                topBarHeightPx > 0 && abs(childWebView.translationY - prevTy) > 0.5f
                         }
                     }
                 }

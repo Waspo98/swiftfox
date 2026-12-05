@@ -12,6 +12,9 @@ import app.overbay.swiftfox.ui.browser.ToolbarCollapseBridge
 import app.overbay.swiftfox.ui.browser.ToolbarScrollCollapseController
 import app.overbay.swiftfox.ui.browser.VerticalDragGestureState
 import app.overbay.swiftfox.ui.browser.ViewportHeightMode
+import app.overbay.swiftfox.ui.browser.computeBottomBarPhase1OverlapPx
+import app.overbay.swiftfox.ui.browser.computeBottomBarTranslationYPx
+import app.overbay.swiftfox.ui.browser.computeTopBarCollapseSplitProgress
 import app.overbay.swiftfox.ui.browser.computeWebViewHeightPx
 import app.overbay.swiftfox.ui.browser.computeWebViewTranslationYPx
 import app.overbay.swiftfox.ui.browser.resolveViewportHeightMode
@@ -354,9 +357,15 @@ class ToolbarScrollCollapseControllerTest {
             minScrollableFloorPx = 400
         )
 
-        // Split mode: bottomBar (with nav bar inset) is taller than topBar; travel must lock 1:1 to topBar
+        // Split mode: travel spans Phase 1 (topBar 1:1) + Phase 2 (remaining bottomBar after overlap 1:1)
         bridge.topBarHeightPx = 175
         bridge.bottomBarHeightPx = 245
+        val expectedOverlap = computeBottomBarPhase1OverlapPx(175, 245)
+        assertEquals((175 + (245 - expectedOverlap)).toFloat(), bridge.effectiveTravelDistancePx(), 0.001f)
+
+        // Top-only mode: no bottom bar -> tracks topBar 1:1
+        bridge.topBarHeightPx = 175
+        bridge.bottomBarHeightPx = 0
         assertEquals(175f, bridge.effectiveTravelDistancePx(), 0.001f)
 
         // Bottom-only mode: no top bar -> tracks bottomBar 1:1
@@ -460,8 +469,8 @@ class ToolbarScrollCollapseControllerTest {
             minExtraOverflowPx = 120,
             minScrollableFloorPx = 400
         ).apply {
-            topBarHeightPx = 200
-            bottomBarHeightPx = 200
+            topBarHeightPx = 100
+            bottomBarHeightPx = 100
         }
         val hostA = FakeFrameScheduler()
         val animatedTargets = mutableListOf<Float>()
@@ -505,8 +514,8 @@ class ToolbarScrollCollapseControllerTest {
             minExtraOverflowPx = 120,
             minScrollableFloorPx = 400
         ).apply {
-            topBarHeightPx = 200
-            bottomBarHeightPx = 200
+            topBarHeightPx = 100
+            bottomBarHeightPx = 100
         }
         val hostA = FakeFrameScheduler()
         val hostB = FakeFrameScheduler()
@@ -571,8 +580,8 @@ class ToolbarScrollCollapseControllerTest {
             minExtraOverflowPx = 120,
             minScrollableFloorPx = 400
         ).apply {
-            topBarHeightPx = 200
-            bottomBarHeightPx = 200
+            topBarHeightPx = 100
+            bottomBarHeightPx = 100
         }
         val host = FakeFrameScheduler()
         val animatedTargets = mutableListOf<Float>()
@@ -627,11 +636,15 @@ class ToolbarScrollCollapseControllerTest {
     }
 
     @Test
-    fun webViewHeightNeverOverhangsContainerBottomAcrossAllPlacementsAndProgress() {
+    fun webViewNeverOverhangsAndSplitModeHasZeroBottomGapAcrossAllProgress() {
         val containerH = 2206
         val placements = listOf(
-            // Split (top + bottom)
+            // Split (top + bottom, gesture nav)
             182 to 264,
+            // Split (top + bottom, 3-button nav)
+            182 to 327,
+            // Split (equal heights, zero overlap)
+            182 to 182,
             // Top-only
             182 to 0,
             // Bottom-only
@@ -639,72 +652,85 @@ class ToolbarScrollCollapseControllerTest {
             // Side-rail
             0 to 0
         )
-        val progressSamples = listOf(0f, 0.001f, 0.05f, 0.24f, 0.47f, 0.5f, 0.85f, 0.99f, 0.998f, 0.999f, 1f)
+        val progressSamples = listOf(
+            0f, 0.001f, 0.002f, 0.05f, 0.24f, 0.45f, 0.468f, 0.469f, 0.47f, 0.5f, 0.75f, 0.85f, 0.99f, 0.998f, 0.999f, 1f
+        )
 
         for ((topH, bottomH) in placements) {
             for (expanded in listOf(false, true)) {
                 for (p in progressSamples) {
                     val mode = resolveViewportHeightMode(
                         topBarHeightPx = topH,
+                        bottomBarHeightPx = bottomH,
                         collapseProgress = p,
                         expandedViewport = expanded
                     )
-                    val childH = computeWebViewHeightPx(
-                        containerHeightPx = containerH,
-                        topBarHeightPx = topH,
-                        bottomBarHeightPx = bottomH,
-                        mode = mode
-                    )
-                    val ty = computeWebViewTranslationYPx(
-                        topBarHeightPx = topH,
-                        collapseProgress = p
-                    )
+                    val childH = computeWebViewHeightPx(containerH, topH, bottomH, mode)
+                    val ty = computeWebViewTranslationYPx(topH, bottomH, p)
+
+                    // Strict zero overhang across every placement, mode, and progress value
                     assertTrue(
-                        "WebView bottom (${childH + ty}) must never overhang container ($containerH) for top=$topH bottom=$bottomH expanded=$expanded p=$p mode=$mode",
-                        childH + ty <= containerH + 0.001f
+                        "WebView bottom (${ty + childH}) must never overhang container ($containerH) for top=$topH bottom=$bottomH expanded=$expanded p=$p mode=$mode",
+                        ty + childH <= containerH + 0.001f
                     )
+
+                    // Zero blank gap above the bottom bar for Split (B >= T), Bottom-only, and Side-rail
+                    if (expanded && (topH == 0 || bottomH >= topH)) {
+                        val bottomBarTy = computeBottomBarTranslationYPx(topH, bottomH, p)
+                        val bottomBarTop = containerH - bottomH + bottomBarTy
+                        assertTrue(
+                            "WebView bottom (${ty + childH}) must reach bottom bar ($bottomBarTop) for top=$topH bottom=$bottomH p=$p mode=$mode",
+                            ty + childH >= bottomBarTop - 0.5f
+                        )
+                    }
                 }
             }
         }
     }
 
     @Test
-    fun splitAndTopModesDeferFullViewportExpansionUntilTopBarTranslationReachesZero() {
+    fun splitModeStaggersTopBarBeforeBottomBarWithHiddenHandoff() {
         val containerH = 2206
         val topH = 182
         val bottomH = 264
+        val split = computeTopBarCollapseSplitProgress(topH, bottomH)
 
         // Resting expanded: inset by both bars so fixed web footers clear the bottom bar
-        val restMode = resolveViewportHeightMode(topH, collapseProgress = 0f, expandedViewport = false)
+        val restMode = resolveViewportHeightMode(topH, bottomH, collapseProgress = 0f, expandedViewport = false)
         assertEquals(ViewportHeightMode.INSET_BOTH, restMode)
-        assertEquals(
-            containerH - topH - bottomH,
-            computeWebViewHeightPx(containerH, topH, bottomH, restMode)
+        assertEquals(containerH - topH - bottomH, computeWebViewHeightPx(containerH, topH, bottomH, restMode))
+
+        // Phase 1 (0 < p < split): top bar translates with WebView in INSET_TOP_ONLY (zero overhang)
+        // while bottom bar starts tucking slightly yet keeps a raster buffer above WebView bottom
+        val phase1P = split * 0.5f
+        val phase1Mode = resolveViewportHeightMode(topH, bottomH, collapseProgress = phase1P, expandedViewport = true)
+        assertEquals(ViewportHeightMode.INSET_TOP_ONLY, phase1Mode)
+        assertEquals(containerH - topH, computeWebViewHeightPx(containerH, topH, bottomH, phase1Mode))
+        assertEquals(topH * 0.5f, computeWebViewTranslationYPx(topH, bottomH, phase1P), 0.1f)
+
+        // Handoff at p == split: top bar is fully off-screen (ty == 0f) so FULL activates with zero
+        // overhang while bottom bar still covers [containerH - topH, containerH]
+        val handoffMode = resolveViewportHeightMode(topH, bottomH, collapseProgress = split, expandedViewport = true)
+        assertEquals(ViewportHeightMode.FULL, handoffMode)
+        assertEquals(0f, computeWebViewTranslationYPx(topH, bottomH, split), 0.001f)
+        assertEquals(containerH, computeWebViewHeightPx(containerH, topH, bottomH, handoffMode))
+        val handoffBottomBarTop = containerH - bottomH + computeBottomBarTranslationYPx(topH, bottomH, split)
+        assertTrue(
+            "Bottom bar top ($handoffBottomBarTop) must stay above WebView INSET_TOP_ONLY bottom (${containerH - topH}) at handoff",
+            handoffBottomBarTop <= containerH - topH
         )
 
-        // Mid-collapse drag (ty > 0): stays INSET_BOTH (settled height) so the WebView avoids
-        // intermediate relayouts and never overhangs the container
-        val midMode = resolveViewportHeightMode(topH, collapseProgress = 0.45f, expandedViewport = true)
-        assertEquals(ViewportHeightMode.INSET_BOTH, midMode)
-        assertEquals(
-            containerH - topH - bottomH,
-            computeWebViewHeightPx(containerH, topH, bottomH, midMode)
-        )
+        // Phase 2 (split < p <= 1): WebView stays FULL at ty == 0f while bottom bar slides off-screen
+        val phase2P = (split + 1f) * 0.5f
+        val phase2Mode = resolveViewportHeightMode(topH, bottomH, collapseProgress = phase2P, expandedViewport = true)
+        assertEquals(ViewportHeightMode.FULL, phase2Mode)
+        assertEquals(0f, computeWebViewTranslationYPx(topH, bottomH, phase2P), 0.001f)
+        assertEquals(bottomH.toFloat(), computeBottomBarTranslationYPx(topH, bottomH, 1f), 0.001f)
 
-        // Fully collapsed (p >= 0.999f): translationY snaps to exact 0f and viewport expands to FULL
-        val fullMode = resolveViewportHeightMode(topH, collapseProgress = 0.999f, expandedViewport = true)
-        assertEquals(ViewportHeightMode.FULL, fullMode)
-        assertEquals(0f, computeWebViewTranslationYPx(topH, collapseProgress = 0.999f), 0f)
-        assertEquals(containerH, computeWebViewHeightPx(containerH, topH, bottomH, fullMode))
-
-        // Mid-drag pull-down reversal from 1f -> 0.90f immediately drops back to INSET_BOTH
-        val reverseMode = resolveViewportHeightMode(topH, collapseProgress = 0.90f, expandedViewport = true)
-        assertEquals(ViewportHeightMode.INSET_BOTH, reverseMode)
-
-        // Bottom-only mode (topH == 0): translationY is always 0f, so FULL is safe immediately
-        val bottomOnlyMode = resolveViewportHeightMode(0, collapseProgress = 0.25f, expandedViewport = true)
+        // Bottom-only mode (topH == 0): translationY is always 0f, FULL immediately
+        val bottomOnlyMode = resolveViewportHeightMode(0, bottomH, collapseProgress = 0.25f, expandedViewport = true)
         assertEquals(ViewportHeightMode.FULL, bottomOnlyMode)
-        assertEquals(0f, computeWebViewTranslationYPx(0, collapseProgress = 0.25f), 0f)
+        assertEquals(0f, computeWebViewTranslationYPx(0, bottomH, 0.25f), 0f)
     }
 
     @Test

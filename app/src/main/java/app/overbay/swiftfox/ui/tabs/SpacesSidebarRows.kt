@@ -18,7 +18,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -60,25 +59,24 @@ internal fun SidebarEssentialTile(
         shape = RoundedCornerShape(14.dp),
         color = containerColor,
         border = border,
-        modifier = modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .then(
-                if (!isReorderMode) {
-                    Modifier.combinedClickable(
-                        onClick = onClick,
-                        onLongClick = onLongClick
-                    )
-                } else {
-                    Modifier
-                }
-            )
-            .semantics {
-                contentDescription = "${essential.title} (${essential.domain}), $statusDescription"
-            }
+        modifier = modifier.height(48.dp)
     ) {
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (!isReorderMode) {
+                        Modifier.combinedClickable(
+                            onClick = onClick,
+                            onLongClick = onLongClick
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .semantics {
+                    contentDescription = "${essential.title} (${essential.domain}), $statusDescription"
+                },
             contentAlignment = Alignment.Center
         ) {
             SiteIconBadge(

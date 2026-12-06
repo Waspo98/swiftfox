@@ -32,11 +32,13 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import app.overbay.swiftfox.data.prefs.SiteMode
@@ -52,7 +54,6 @@ import app.overbay.swiftfox.ui.theme.LocalSwiftfoxColors
 import app.overbay.swiftfox.ui.theme.SwiftfoxEmblem
 import app.overbay.swiftfox.ui.theme.SwiftfoxEmblemVariant
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 internal val TabCardShape = RoundedCornerShape(15.dp)
@@ -78,7 +79,7 @@ internal fun MorphingCardRowScaffold(
     hasLeadingExtra: Boolean,
     leadingExtraWidthDp: Dp = 0.dp,
     leadingExtraGapDp: Dp = 0.dp,
-    bottomSpacingCollapsedDp: Dp = 8.dp,
+    bottomSpacingCollapsedDp: Dp = 6.dp,
     bottomSpacingExpandedDp: Dp = 6.dp,
     shape: Shape,
     containerColor: Color,
@@ -95,8 +96,7 @@ internal fun MorphingCardRowScaffold(
             Surface(
                 shape = shape,
                 color = containerColor,
-                border = border,
-                modifier = cardInteractionModifier.clip(shape)
+                border = border
             ) {
                 Layout(
                     content = {
@@ -129,7 +129,9 @@ internal fun MorphingCardRowScaffold(
                             expandedBody()
                         }
                     },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(cardInteractionModifier)
                 ) { innerMeasurables, innerConstraints ->
                     val p = expandProgressProvider().coerceIn(0f, 1f)
                     val cardW = innerConstraints.maxWidth
@@ -172,8 +174,8 @@ internal fun MorphingCardRowScaffold(
                     val collapsedIconCenterX = 24.dp.toPx()
                     val expandedIconCenterX = startPadPx + extraWidthPx + extraGapPx + expandedBadgeSizePx / 2f
                     val iconCenterX = lerp(collapsedIconCenterX, expandedIconCenterX, p)
-                    val iconX = (iconCenterX - iconPlaceable.width / 2f).roundToInt()
-                    val iconY = ((cardH - iconPlaceable.height) / 2f).roundToInt()
+                    val iconX = iconCenterX - iconPlaceable.width / 2f
+                    val iconY = (cardH - iconPlaceable.height) / 2f
 
                     val bodyAlpha = sidebarRevealAlpha(p, startAt = 0.24f)
                     val bodySlidePx = (1f - p) * (-10.dp.toPx())
@@ -182,6 +184,7 @@ internal fun MorphingCardRowScaffold(
 
                     val collapsedPillAlpha = (1f - p / 0.35f).coerceIn(0f, 1f)
 
+                    val dir = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
                     layout(cardW, cardH) {
                         if (extraPlaceable != null && bodyAlpha > 0.001f) {
                             val extraX = startPadPx.roundToInt()
@@ -194,7 +197,10 @@ internal fun MorphingCardRowScaffold(
                             }
                         }
 
-                        iconPlaceable.placeRelative(iconX, iconY)
+                        iconPlaceable.placeRelativeWithLayer(0, 0) {
+                            translationX = dir * iconX
+                            translationY = iconY
+                        }
 
                         if (pillPlaceable != null && collapsedPillAlpha > 0.001f) {
                             val pillX = ((48.dp.toPx() - pillPlaceable.width) / 2f).roundToInt()
@@ -208,7 +214,7 @@ internal fun MorphingCardRowScaffold(
                         if (bodyAlpha > 0.001f) {
                             bodyPlaceable.placeRelativeWithLayer(bodyX, bodyY) {
                                 alpha = bodyAlpha
-                                translationX = bodySlidePx
+                                translationX = dir * bodySlidePx
                             }
                         }
                     }
@@ -228,12 +234,8 @@ internal fun MorphingCardRowScaffold(
 
         val cardPlaceable = measurables[0].measure(Constraints.fixed(cardWidthPx, cardHeightPx))
 
-        val collapsedBaseWidthPx = min(availWidthPx, 56.dp.roundToPx())
-        val collapsedCardX = ((collapsedBaseWidthPx - collapsedTilePx) / 2f).coerceAtLeast(0f)
-        val cardX = lerp(collapsedCardX, 0f, p).roundToInt()
-
         layout(availWidthPx, cardHeightPx + bottomSpacingPx) {
-            cardPlaceable.placeRelative(cardX, 0)
+            cardPlaceable.placeRelative(0, 0)
         }
     }
 }
@@ -305,10 +307,17 @@ internal fun MorphingSidebarTabRow(
         CustomIconSpec.parse(effectiveCustomIcon) is CustomIconSpec.LocalImage
     }
 
+    val fontScale = LocalDensity.current.fontScale
+    val expandedTabRowHeightDp = if (fontScale > 1.2f) {
+        (48f * (fontScale / 1.2f)).dp.coerceAtMost(64.dp)
+    } else {
+        48.dp
+    }
+
     MorphingCardRowScaffold(
         expandProgressProvider = expandProgressProvider,
         expandedContentWidthDp = expandedContentWidthDp,
-        expandedHeightDp = 52.dp,
+        expandedHeightDp = expandedTabRowHeightDp,
         expandedStartPaddingDp = 10.dp,
         expandedEndPaddingDp = if (isPinnedStyle || isReorderMode) 12.dp else 2.dp,
         iconToBodyGapDp = 8.dp,

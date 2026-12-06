@@ -1,5 +1,6 @@
 package app.overbay.swiftfox.ui.tabs
 
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,18 +31,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import app.overbay.swiftfox.data.db.EssentialEntity
@@ -68,7 +68,7 @@ import app.overbay.swiftfox.ui.theme.SwiftfoxAppIcon
 import app.overbay.swiftfox.ui.theme.SwiftfoxEmblem
 import app.overbay.swiftfox.ui.theme.SwiftfoxEmblemVariant
 import app.overbay.swiftfox.ui.theme.rememberReduceMotion
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -305,6 +305,12 @@ internal fun ColumnScope.UnifiedSpacesSidebarContent(
     } else {
         (expandedContentWidthDp - 16.dp).coerceAtLeast(120.dp)
     }
+    val itemFadeInSpec = remember(reduceMotion) {
+        if (reduceMotion) null else tween<Float>(160)
+    }
+    val itemFadeOutSpec = remember(reduceMotion) {
+        if (reduceMotion) null else tween<Float>(140)
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -331,13 +337,7 @@ internal fun ColumnScope.UnifiedSpacesSidebarContent(
                             enabled = isReorderingEss,
                             controller = essentialsReorder
                         )
-                        .layout { measurable, constraints ->
-                            val placeable = measurable.measure(constraints)
-                            val gapPx = lerp(8.dp.toPx(), 10.dp.toPx(), expandProgressProvider()).roundToInt()
-                            layout(placeable.width, placeable.height + gapPx) {
-                                placeable.placeRelative(0, 0)
-                            }
-                        }
+                        .padding(bottom = 8.dp)
                 ) {
                     displayedEssentials.forEach { ess ->
                         key(ess.id) {
@@ -442,7 +442,17 @@ internal fun ColumnScope.UnifiedSpacesSidebarContent(
                                     if (!isVerticalListReordering) onLongPressFolder(folder)
                                 },
                                 modifier = Modifier
-                                    .then(if (!isReorderingTopLevel) Modifier.animateItem() else Modifier)
+                                    .then(
+                                        if (!isReorderingTopLevel) {
+                                            Modifier.animateItem(
+                                                fadeInSpec = itemFadeInSpec,
+                                                placementSpec = null,
+                                                fadeOutSpec = itemFadeOutSpec
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .dragReorderItem(
                                         key = entry.entryKey,
                                         enabled = isReorderingTopLevel,
@@ -550,7 +560,17 @@ internal fun ColumnScope.UnifiedSpacesSidebarContent(
                                 },
                                 onClose = { itemCallbacks.onClosePinnedTab(tab.id) },
                                 modifier = Modifier
-                                    .then(if (!isReorderingPinned) Modifier.animateItem() else Modifier)
+                                    .then(
+                                        if (!isReorderingPinned) {
+                                            Modifier.animateItem(
+                                                fadeInSpec = itemFadeInSpec,
+                                                placementSpec = null,
+                                                fadeOutSpec = itemFadeOutSpec
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .dragReorderItem(
                                         key = entry.entryKey,
                                         enabled = isReorderingPinned,
@@ -620,7 +640,11 @@ internal fun ColumnScope.UnifiedSpacesSidebarContent(
                                         onOpenZenFolderQuickPick(state.activeSpaceId, zenEntry.folderName)
                                     },
                                     onLongPress = null,
-                                    modifier = Modifier.animateItem()
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = itemFadeInSpec,
+                                        placementSpec = null,
+                                        fadeOutSpec = itemFadeOutSpec
+                                    )
                                 )
                             }
                             item(
@@ -682,7 +706,11 @@ internal fun ColumnScope.UnifiedSpacesSidebarContent(
                                     onLongPress = {
                                         if (!isVerticalListReordering) onLongPressZenPinned(item)
                                     },
-                                    modifier = Modifier.animateItem()
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = itemFadeInSpec,
+                                        placementSpec = null,
+                                        fadeOutSpec = itemFadeOutSpec
+                                    )
                                 )
                             }
                         }
@@ -743,7 +771,17 @@ internal fun ColumnScope.UnifiedSpacesSidebarContent(
                 onLongPress = { if (!isReorderingTabs) onLongPressTab(tab) },
                 onClose = { onCloseTab(tab.id) },
                 modifier = Modifier
-                    .then(if (!isReorderingTabs) Modifier.animateItem() else Modifier)
+                    .then(
+                        if (!isReorderingTabs) {
+                            Modifier.animateItem(
+                                fadeInSpec = itemFadeInSpec,
+                                placementSpec = null,
+                                fadeOutSpec = itemFadeOutSpec
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
                     .dragReorderItem(
                         key = tab.id,
                         enabled = isReorderingTabs,
@@ -841,8 +879,13 @@ internal fun ColumnScope.UnifiedSpacesSidebarContent(
         if (targetIndex < 0) return@LaunchedEffect
 
         val targetProgress = if (isExpandedTarget) 1f else 0f
-        snapshotFlow { abs(expandProgressProvider() - targetProgress) < 0.01f }
-            .first { it }
+        if (!reduceMotion && abs(expandProgressProvider() - targetProgress) >= 0.01f) {
+            delay(SIDEBAR_MORPH_DURATION_MS.toLong())
+            // Honor scaled Animator duration scales and frame drops without waking per-frame mid-morph
+            while (abs(expandProgressProvider() - targetProgress) >= 0.01f) {
+                withFrameNanos { }
+            }
+        }
         // Let the settled layout pass complete so ScrollState.maxValue and viewportSize are current
         withFrameNanos { }
 
@@ -979,19 +1022,23 @@ private fun MorphingNewTabButtonContent(
         val collapsedIconX = ((w - iconPlaceable.width) / 2f).coerceAtLeast(0f)
         val expandedGroupW = iconPlaceable.width + gapPx + labelPlaceable.width
         val expandedIconX = ((w - expandedGroupW) / 2f).coerceAtLeast(0f)
-        val iconX = lerp(collapsedIconX, expandedIconX, p).roundToInt()
+        val iconX = lerp(collapsedIconX, expandedIconX, p)
         val iconY = ((h - iconPlaceable.height) / 2f).roundToInt()
 
         val labelAlpha = sidebarRevealAlpha(p, startAt = 0.30f)
         val labelX = iconX + iconPlaceable.width + gapPx
         val labelY = ((h - labelPlaceable.height) / 2f).roundToInt()
+        val labelSlidePx = (1f - p) * (-6.dp.toPx())
 
+        val dir = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
         layout(w, h) {
-            iconPlaceable.placeRelative(iconX, iconY)
+            iconPlaceable.placeRelativeWithLayer(0, iconY) {
+                translationX = dir * iconX
+            }
             if (labelAlpha > 0.001f) {
-                labelPlaceable.placeRelativeWithLayer(labelX, labelY) {
+                labelPlaceable.placeRelativeWithLayer(0, labelY) {
                     alpha = labelAlpha
-                    translationX = (1f - p) * (-6.dp.toPx())
+                    translationX = dir * (labelX + labelSlidePx)
                 }
             }
         }

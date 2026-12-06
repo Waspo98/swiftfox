@@ -35,9 +35,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import app.overbay.swiftfox.ui.browser.BrowserUiState
-import app.overbay.swiftfox.ui.browser.EmphasizedDecelerateEasing
 import app.overbay.swiftfox.ui.theme.rememberReduceMotion
-import kotlin.math.roundToInt
 
 
 internal enum class SidebarReorderMode {
@@ -100,7 +98,7 @@ fun SpacesSidebar(
     val collapsedWidth = 72.dp
     val expandProgressState = animateFloatAsState(
         targetValue = if (isEffectiveExpanded) 1f else 0f,
-        animationSpec = if (reduceMotion) snap() else tween(SIDEBAR_MORPH_DURATION_MS, easing = EmphasizedDecelerateEasing),
+        animationSpec = if (reduceMotion) snap() else tween(SIDEBAR_MORPH_DURATION_MS, easing = SidebarMorphEasing),
         label = "arc_sidebar_expand_progress"
     )
     val expandProgressProvider = remember(expandProgressState, isOverlayDrawer) {
@@ -172,20 +170,9 @@ fun SpacesSidebar(
                     if (isOverlayDrawer) {
                         Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                     } else {
-                        Modifier
-                            .padding(vertical = 10.dp)
-                            .layout { measurable, constraints ->
-                                val p = expandProgressProvider()
-                                val horizPadPx = lerp(8.dp, 12.dp, p).toPx().roundToInt()
-                                val innerMaxW = (constraints.maxWidth - horizPadPx * 2).coerceAtLeast(0)
-                                val innerMinW = (constraints.minWidth - horizPadPx * 2).coerceIn(0, innerMaxW)
-                                val placeable = measurable.measure(
-                                    constraints.copy(minWidth = innerMinW, maxWidth = innerMaxW)
-                                )
-                                layout(constraints.maxWidth, placeable.height) {
-                                    placeable.placeRelative(horizPadPx, 0)
-                                }
-                            }
+                        // Constant 12dp horizontal padding locks collapsed 48dp rail tiles (12 + 48 + 12 = 72dp)
+                        // cleanly to the expanded leading edge with zero per-frame padding remeasure/wobble.
+                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                     }
                 ),
             verticalArrangement = Arrangement.spacedBy(10.dp)

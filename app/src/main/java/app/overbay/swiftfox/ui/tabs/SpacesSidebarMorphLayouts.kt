@@ -1,5 +1,6 @@
 package app.overbay.swiftfox.ui.tabs
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -21,15 +22,16 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
-import app.overbay.swiftfox.ui.browser.EmphasizedDecelerateEasing
 import app.overbay.swiftfox.ui.components.horizontalFadingEdges
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-internal const val SIDEBAR_MORPH_DURATION_MS = 260
+internal const val SIDEBAR_MORPH_DURATION_MS = 300
+internal val SidebarMorphEasing = FastOutSlowInEasing
 
 internal fun sidebarRevealAlpha(progress: Float, startAt: Float = 0.28f): Float {
     if (progress <= startAt) return 0f
@@ -84,7 +86,7 @@ internal fun MorphingSidebarHeader(
         val expandedHeight = max(emblemPlaceable.height, actionPlaceable.height)
         val layoutHeight = lerp(collapsedHeight.toFloat(), expandedHeight.toFloat(), p).roundToInt()
 
-        val collapsedBaseWidthPx = min(widthPx, 56.dp.roundToPx())
+        val collapsedBaseWidthPx = min(widthPx, 48.dp.roundToPx())
         val collapsedEmblemX = ((collapsedBaseWidthPx - emblemPlaceable.width) / 2f).coerceAtLeast(0f)
         val expandedEmblemX = 0f
         val collapsedEmblemY = 0f
@@ -95,29 +97,33 @@ internal fun MorphingSidebarHeader(
         val collapsedActionY = (emblemPlaceable.height + gapVerticalPx).toFloat()
         val expandedActionY = ((expandedHeight - actionPlaceable.height) / 2f).coerceAtLeast(0f)
 
+        val emblemX = lerp(collapsedEmblemX, expandedEmblemX, p)
+        val emblemY = lerp(collapsedEmblemY, expandedEmblemY, p)
+        val actionX = lerp(collapsedActionX, expandedActionX, p)
+        val actionY = lerp(collapsedActionY, expandedActionY, p)
+
         val titleX = emblemPlaceable.width + gapHorizontalPx
-        val titleY = ((layoutHeight - titlePlaceable.height) / 2f).roundToInt().coerceAtLeast(0)
+        val titleY = ((layoutHeight - titlePlaceable.height) / 2f).coerceAtLeast(0f)
         val titleAlpha = sidebarRevealAlpha(p, startAt = 0.34f)
         val titleSlidePx = (1f - p) * (-8.dp.toPx())
 
+        val dir = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
         layout(widthPx, layoutHeight) {
-            emblemPlaceable.placeRelative(
-                x = lerp(collapsedEmblemX, expandedEmblemX, p).roundToInt(),
-                y = lerp(collapsedEmblemY, expandedEmblemY, p).roundToInt()
-            )
+            emblemPlaceable.placeRelativeWithLayer(0, 0) {
+                translationX = dir * emblemX
+                translationY = emblemY
+            }
             if (titleAlpha > 0.001f) {
-                titlePlaceable.placeRelativeWithLayer(
-                    x = titleX,
-                    y = titleY
-                ) {
+                titlePlaceable.placeRelativeWithLayer(titleX, 0) {
                     alpha = titleAlpha
-                    translationX = titleSlidePx
+                    translationX = dir * titleSlidePx
+                    translationY = titleY
                 }
             }
-            actionPlaceable.placeRelative(
-                x = lerp(collapsedActionX, expandedActionX, p).roundToInt(),
-                y = lerp(collapsedActionY, expandedActionY, p).roundToInt()
-            )
+            actionPlaceable.placeRelativeWithLayer(0, 0) {
+                translationX = dir * actionX
+                translationY = actionY
+            }
         }
     }
 }
@@ -163,14 +169,13 @@ internal fun MorphingEssentialsGrid(
             placeablesBuffer.add(measurables[i].measure(tileConstraints))
         }
 
-        val collapsedBaseWidthPx = min(widthPx, 56.dp.roundToPx())
-        val collapsedX = ((collapsedBaseWidthPx - collapsedTileWidthPx) / 2f).coerceAtLeast(0f)
         val collapsedTotalHeight = count * tileHeightPx + (count - 1) * gapPx
 
         val rows = (count + 3) / 4
         val expandedTotalHeight = rows * tileHeightPx + (rows - 1) * gapPx
         val layoutHeight = lerp(collapsedTotalHeight.toFloat(), expandedTotalHeight.toFloat(), p).roundToInt()
 
+        val dir = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
         layout(widthPx, layoutHeight) {
             for (index in 0 until placeablesBuffer.size) {
                 val placeable = placeablesBuffer[index]
@@ -180,10 +185,13 @@ internal fun MorphingEssentialsGrid(
                 val expandedX = col * (expandedColWidthPx + gapPx)
                 val expandedY = row * (tileHeightPx + gapPx).toFloat()
 
-                val x = lerp(collapsedX, expandedX, p).roundToInt()
-                val y = lerp(collapsedY, expandedY, p).roundToInt()
+                val tx = expandedX * p
+                val ty = lerp(collapsedY, expandedY, p)
                 val z = if (index == draggingIndex) 12f else 0f
-                placeable.placeRelative(x = x, y = y, zIndex = z)
+                placeable.placeRelativeWithLayer(0, 0, zIndex = z) {
+                    translationX = dir * tx
+                    translationY = ty
+                }
             }
         }
     }
@@ -201,17 +209,15 @@ internal fun MorphingExpandHeightSlot(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    val isComposed by remember(expandProgressProvider) {
-        derivedStateOf { expandProgressProvider() > 0.001f }
-    }
-    if (!isComposed) return
-
+    // Keep these tiny header/divider slots composed across collapse/expand so Frame 1 of expand
+    // never pays a composition spike or per-frame derivedStateOf invalidation.
     Layout(
         content = content,
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                clip = expandProgressProvider() < 0.999f
+                val p = expandProgressProvider()
+                clip = p > 0.001f && p < 0.999f
             }
     ) { measurables, constraints ->
         val p = expandProgressProvider().coerceIn(0f, 1f)
@@ -257,16 +263,17 @@ internal fun FolderChildrenExpandBox(
 ) {
     val folderProgressState = animateFloatAsState(
         targetValue = if (isFolderExpanded) 1f else 0f,
-        animationSpec = if (reduceMotion) snap() else tween(SIDEBAR_MORPH_DURATION_MS, easing = EmphasizedDecelerateEasing),
+        animationSpec = if (reduceMotion) snap() else tween(SIDEBAR_MORPH_DURATION_MS, easing = SidebarMorphEasing),
         label = "folder_children_expand_progress"
     )
     val effectiveProgressProvider = remember(folderProgressState, sidebarExpandProgressProvider) {
         { (folderProgressState.value * sidebarExpandProgressProvider()).coerceIn(0f, 1f) }
     }
-    val shouldCompose by remember(isFolderExpanded, folderProgressState, sidebarExpandProgressProvider) {
+    // Gate composition only on the folder's own expanded state (not sidebar expand progress) so
+    // already-expanded folders stay warm across rail <-> sidebar toggles with zero Frame-1 spike.
+    val shouldCompose by remember(isFolderExpanded, folderProgressState) {
         derivedStateOf {
-            (isFolderExpanded || folderProgressState.value > 0.001f) &&
-                sidebarExpandProgressProvider() > 0.001f
+            isFolderExpanded || folderProgressState.value > 0.001f
         }
     }
     if (!shouldCompose) return
@@ -276,7 +283,8 @@ internal fun FolderChildrenExpandBox(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                clip = effectiveProgressProvider() < 0.999f && !isReorderingChildren
+                val eff = effectiveProgressProvider()
+                clip = eff > 0.001f && eff < 0.999f && !isReorderingChildren
             }
     ) { measurables, constraints ->
         val eff = effectiveProgressProvider()
@@ -371,24 +379,23 @@ internal fun MorphingNewTabActions(
         val expandedHeight = buttonSizePx
         val layoutHeight = lerp(collapsedHeight.toFloat(), expandedHeight.toFloat(), p).roundToInt()
 
-        val collapsedBaseWidthPx = min(widthPx, 56.dp.roundToPx())
-        val collapsedCenterX = ((collapsedBaseWidthPx - buttonSizePx) / 2f).coerceAtLeast(0f)
-        val newTabX = lerp(collapsedCenterX, 0f, p).roundToInt()
         val newTabY = if (privatePlaceable != null) {
-            lerp((buttonSizePx + gapPx).toFloat(), 0f, p).roundToInt()
+            lerp((buttonSizePx + gapPx).toFloat(), 0f, p)
         } else {
-            0
+            0f
         }
 
-        // Tracks the trailing edge smoothly from centered-in-rail (4dp) to flush-right with zero overlap
-        val privateEndInset = lerp(collapsedCenterX, 0f, p)
-        val privateX = (widthPx - buttonSizePx - privateEndInset)
-            .coerceAtLeast(collapsedCenterX)
-            .roundToInt()
+        // Tracks the trailing edge flush to the end of the sidebar container with zero overlap
+        val privateX = (widthPx - buttonSizePx).toFloat().coerceAtLeast(0f)
 
+        val dir = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
         layout(widthPx, layoutHeight) {
-            privatePlaceable?.placeRelative(x = privateX, y = 0)
-            newTabPlaceable.placeRelative(x = newTabX, y = newTabY)
+            privatePlaceable?.placeRelativeWithLayer(0, 0) {
+                translationX = dir * privateX
+            }
+            newTabPlaceable.placeRelativeWithLayer(0, 0) {
+                translationY = newTabY
+            }
         }
     }
 }
@@ -413,12 +420,6 @@ internal fun MorphingBottomSpacesSwitcher(
     // width with zero 1-frame lag and zero extra layout passes.
     val viewportWidthRef = remember { intArrayOf(0) }
     val spacePlaceablesBuffer = remember { ArrayList<Placeable>(8) }
-    val canScrollBackward by remember(horizontalScrollState) {
-        derivedStateOf { horizontalScrollState.canScrollBackward }
-    }
-    val canScrollForward by remember(horizontalScrollState) {
-        derivedStateOf { horizontalScrollState.canScrollForward }
-    }
 
     Box(
         modifier = modifier
@@ -440,11 +441,19 @@ internal fun MorphingBottomSpacesSwitcher(
                 }
             }
             .horizontalFadingEdges(
+                // Read scroll bounds directly in Draw phase and only allocate the offscreen fading
+                // mask once the morph has settled so no GPU layer/gradient thrash occurs mid-motion.
                 showStartFadeProvider = {
-                    isExpandedTarget && !isReorderingSpaces && canScrollBackward && expandProgressProvider() > 0.7f
+                    isExpandedTarget &&
+                        !isReorderingSpaces &&
+                        expandProgressProvider() >= 0.999f &&
+                        horizontalScrollState.canScrollBackward
                 },
                 showEndFadeProvider = {
-                    isExpandedTarget && !isReorderingSpaces && canScrollForward && expandProgressProvider() > 0.7f
+                    isExpandedTarget &&
+                        !isReorderingSpaces &&
+                        expandProgressProvider() >= 0.999f &&
+                        horizontalScrollState.canScrollForward
                 },
                 startFadeWidth = 14.dp,
                 endFadeWidth = 22.dp
@@ -486,8 +495,6 @@ internal fun MorphingBottomSpacesSwitcher(
 
             val spaceCount = spacePlaceablesBuffer.size
             val effectiveViewportPx = viewportWidthRef[0].coerceAtLeast(glyphSizePx)
-            val collapsedBaseWidthPx = min(effectiveViewportPx, 56.dp.roundToPx())
-            val collapsedCenterX = ((collapsedBaseWidthPx - glyphSizePx) / 2f).coerceAtLeast(0f)
 
             val collapsedItemCount = spaceCount + if (privatePlaceable != null) 1 else 0
             val collapsedHeight = if (collapsedItemCount > 0) {
@@ -519,13 +526,17 @@ internal fun MorphingBottomSpacesSwitcher(
             val layoutHeight = lerp(collapsedHeight.toFloat(), expandedHeight.toFloat(), p).roundToInt()
             val utilityAlpha = sidebarRevealAlpha(p, startAt = 0.35f)
 
+            val dir = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
             layout(layoutWidth, layoutHeight) {
                 for (i in 0 until spaceCount) {
-                    val collapsedY = verticalPadPx + i * stridePx
-                    val expandedX = i * stridePx
-                    val x = lerp(collapsedCenterX, expandedX.toFloat(), p).roundToInt()
-                    val y = lerp(collapsedY.toFloat(), verticalPadPx.toFloat(), p).roundToInt()
-                    spacePlaceablesBuffer[i].placeRelative(x = x, y = y)
+                    val collapsedY = (verticalPadPx + i * stridePx).toFloat()
+                    val expandedX = (i * stridePx).toFloat()
+                    val tx = expandedX * p
+                    val ty = lerp(collapsedY, verticalPadPx.toFloat(), p)
+                    spacePlaceablesBuffer[i].placeRelativeWithLayer(0, 0) {
+                        translationX = dir * tx
+                        translationY = ty
+                    }
                 }
 
                 if (dividerPlaceable != null && utilityAlpha > 0.001f) {
@@ -537,10 +548,13 @@ internal fun MorphingBottomSpacesSwitcher(
                 }
 
                 if (privatePlaceable != null) {
-                    val collapsedY = verticalPadPx + spaceCount * stridePx
-                    val x = lerp(collapsedCenterX, privateExpandedX.toFloat(), p).roundToInt()
-                    val y = lerp(collapsedY.toFloat(), verticalPadPx.toFloat(), p).roundToInt()
-                    privatePlaceable.placeRelative(x = x, y = y)
+                    val collapsedY = (verticalPadPx + spaceCount * stridePx).toFloat()
+                    val tx = privateExpandedX.toFloat() * p
+                    val ty = lerp(collapsedY, verticalPadPx.toFloat(), p)
+                    privatePlaceable.placeRelativeWithLayer(0, 0) {
+                        translationX = dir * tx
+                        translationY = ty
+                    }
                 }
 
                 if (addSpacePlaceable != null && utilityAlpha > 0.001f) {

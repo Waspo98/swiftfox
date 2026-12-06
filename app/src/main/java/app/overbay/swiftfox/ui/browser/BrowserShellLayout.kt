@@ -292,7 +292,7 @@ internal fun BrowserShellLayout(
             0
         }
         val availableBrowserWidthDp = (state.windowState.windowWidthDp - sidebarOccupiedWidthDp).coerceAtLeast(0)
-        val showInlineTopNav = posture == DevicePosture.UNFOLDED && availableBrowserWidthDp >= 520
+        val showInlineTopNav = posture == DevicePosture.UNFOLDED && availableBrowserWidthDp >= 460
 
         Row(modifier = Modifier.fillMaxSize()) {
             // Optional collapsible Arc/Zen vertical Spaces sidebar when unfolded

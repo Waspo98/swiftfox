@@ -636,7 +636,7 @@ class ToolbarScrollCollapseControllerTest {
     }
 
     @Test
-    fun webViewNeverOverhangsAndSplitModeHasZeroBottomGapAcrossAllProgress() {
+    fun webViewBottomAlwaysReachesChromeAndSplitNeverOverhangsAcrossAllProgress() {
         val containerH = 2206
         val placements = listOf(
             // Split (top + bottom, gesture nav)
@@ -645,7 +645,7 @@ class ToolbarScrollCollapseControllerTest {
             182 to 327,
             // Split (equal heights, zero overlap)
             182 to 182,
-            // Top-only
+            // Top-only (default unfolded posture)
             182 to 0,
             // Bottom-only
             0 to 264,
@@ -668,24 +668,72 @@ class ToolbarScrollCollapseControllerTest {
                     val childH = computeWebViewHeightPx(containerH, topH, bottomH, mode)
                     val ty = computeWebViewTranslationYPx(topH, bottomH, p)
 
-                    // Strict zero overhang across every placement, mode, and progress value
-                    assertTrue(
-                        "WebView bottom (${ty + childH}) must never overhang container ($containerH) for top=$topH bottom=$bottomH expanded=$expanded p=$p mode=$mode",
-                        ty + childH <= containerH + 0.001f
-                    )
+                    // Strict zero overhang when Split (B >= T), Bottom-only, Side-rail, or at either resting state
+                    val isRestingState = !expanded || p >= 0.999f
+                    if (topH == 0 || bottomH >= topH || isRestingState) {
+                        assertTrue(
+                            "WebView bottom (${ty + childH}) must never overhang container ($containerH) for top=$topH bottom=$bottomH expanded=$expanded p=$p mode=$mode",
+                            ty + childH <= containerH + 0.001f
+                        )
+                    } else {
+                        // Top-only / short-bottom active transition keeps FULL height and clips overhang <= topH
+                        assertTrue(
+                            "WebView overhang (${ty + childH - containerH}) must never exceed topBarHeight ($topH) for top=$topH bottom=$bottomH p=$p mode=$mode",
+                            ty + childH <= containerH + topH + 0.001f
+                        )
+                    }
 
-                    // Zero blank gap above the bottom bar for Split (B >= T), Bottom-only, and Side-rail
-                    if (expanded && (topH == 0 || bottomH >= topH)) {
+                    // Zero blank bottom gap across EVERY placement (including unfolded Top-only)
+                    if (expanded) {
                         val bottomBarTy = computeBottomBarTranslationYPx(topH, bottomH, p)
                         val bottomBarTop = containerH - bottomH + bottomBarTy
                         assertTrue(
-                            "WebView bottom (${ty + childH}) must reach bottom bar ($bottomBarTop) for top=$topH bottom=$bottomH p=$p mode=$mode",
+                            "WebView bottom (${ty + childH}) must reach bottom bar/screen bottom ($bottomBarTop) for top=$topH bottom=$bottomH p=$p mode=$mode",
                             ty + childH >= bottomBarTop - 0.5f
                         )
                     }
                 }
             }
         }
+    }
+
+    @Test
+    fun unfoldedTopOnlyModeUsesFullViewportDuringCollapseAndRevealWithZeroBottomGap() {
+        val containerH = 2206
+        val topH = 182
+        val bottomH = 0
+
+        // Resting expanded: inset by top bar so fixed web footers sit at exact screen bottom with zero overhang
+        val restMode = resolveViewportHeightMode(topH, bottomH, collapseProgress = 0f, expandedViewport = false)
+        assertEquals(ViewportHeightMode.INSET_BOTH, restMode)
+        val restH = computeWebViewHeightPx(containerH, topH, bottomH, restMode)
+        val restTy = computeWebViewTranslationYPx(topH, bottomH, 0f)
+        assertEquals(containerH - topH, restH)
+        assertEquals(topH.toFloat(), restTy, 0.001f)
+        assertEquals(containerH.toFloat(), restTy + restH, 0.001f)
+
+        // Mid-collapse (scrolling down): FULL height prevents blank artifact at bottom of unfolded screen
+        val collapseMode = resolveViewportHeightMode(topH, bottomH, collapseProgress = 0.5f, expandedViewport = true)
+        assertEquals(ViewportHeightMode.FULL, collapseMode)
+        val collapseH = computeWebViewHeightPx(containerH, topH, bottomH, collapseMode)
+        val collapseTy = computeWebViewTranslationYPx(topH, bottomH, 0.5f)
+        assertEquals(containerH, collapseH)
+        assertEquals(topH * 0.5f, collapseTy, 0.1f)
+        assertTrue("WebView must cover down to container bottom", collapseTy + collapseH >= containerH)
+
+        // Fully collapsed: FULL height at ty == 0f with zero overhang and zero relayout
+        val fullMode = resolveViewportHeightMode(topH, bottomH, collapseProgress = 1f, expandedViewport = true)
+        assertEquals(ViewportHeightMode.FULL, fullMode)
+        assertEquals(0f, computeWebViewTranslationYPx(topH, bottomH, 1f), 0.001f)
+        assertEquals(containerH, computeWebViewHeightPx(containerH, topH, bottomH, fullMode))
+
+        // Mid-reveal (scrolling up from 1f -> 0.90f): stays FULL with zero relayout and zero bottom blank flash
+        val revealMode = resolveViewportHeightMode(topH, bottomH, collapseProgress = 0.90f, expandedViewport = true)
+        assertEquals(ViewportHeightMode.FULL, revealMode)
+        val revealH = computeWebViewHeightPx(containerH, topH, bottomH, revealMode)
+        val revealTy = computeWebViewTranslationYPx(topH, bottomH, 0.90f)
+        assertEquals(containerH, revealH)
+        assertTrue("WebView must cover down to container bottom during reveal", revealTy + revealH >= containerH)
     }
 
     @Test

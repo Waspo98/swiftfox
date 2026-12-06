@@ -555,11 +555,11 @@ internal class VerticalDragGestureState(private val touchSlop: Int) {
 internal const val STAGGER_RASTER_BUFFER_PX = 24
 
 internal enum class ViewportHeightMode {
-    /** Resting expanded: inset by both bars so fixed web footers stay above the bottom bar. */
+    /** Resting expanded: inset by both bars so fixed web footers stay above the bottom bar (or screen bottom). */
     INSET_BOTH,
-    /** Phase 1 (top bar translating with ty > 0): inset by top bar only so WebView never overhangs. */
+    /** Phase 1 of Split mode (bottom bar >= top bar covers rising bottom edge): inset by top bar only so WebView never overhangs. */
     INSET_TOP_ONLY,
-    /** Phase 2 / fully collapsed / bottom-only (ty == 0): full viewport height with zero overhang. */
+    /** Phase 2 / fully collapsed / bottom-only / active top-only transition: full viewport height (bottom overhang clipped during top-only scroll). */
     FULL
 }
 
@@ -640,7 +640,12 @@ internal fun resolveViewportHeightMode(
 ): ViewportHeightMode {
     if (!expandedViewport) return ViewportHeightMode.INSET_BOTH
     val p = collapseProgress.coerceIn(0f, 1f)
-    if (topBarHeightPx <= 0) return ViewportHeightMode.FULL
+    // When there is no bottom bar tall enough to mask the rising WebView bottom edge
+    // (e.g., unfolded Top-only placement where bottomBarHeightPx == 0), expand to FULL
+    // during active collapse/reveal so the container clips cleanly with zero bottom gap.
+    if (topBarHeightPx <= 0 || bottomBarHeightPx < topBarHeightPx) {
+        return ViewportHeightMode.FULL
+    }
     val topP = computeTopBarCollapseProgress(topBarHeightPx, bottomBarHeightPx, p)
     return if (topP >= FULL_COLLAPSE_EPSILON) {
         ViewportHeightMode.FULL

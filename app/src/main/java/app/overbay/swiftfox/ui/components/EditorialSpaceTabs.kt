@@ -521,6 +521,7 @@ fun EditorialSpaceFooterGlyph(
     onLongClick: (() -> Unit)? = null,
     isReorderMode: Boolean = false,
     themeDotColor: Color? = null,
+    verticalIndicatorProgressProvider: () -> Float = { 0f },
     glyph: @Composable (tint: Color) -> Unit
 ) {
     val reduceMotion = rememberReduceMotion()
@@ -590,98 +591,33 @@ fun EditorialSpaceFooterGlyph(
 
         Box(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 4.dp)
-                .width(18.dp)
-                .height(2.5.dp)
-                .graphicsLayer {
-                    scaleX = indicatorProgress
-                    alpha = indicatorProgress
-                }
-                .clip(CircleShape)
-                .background(accentColor)
-        )
-    }
-}
-
-/**
- * Bare-glyph Editorial Space button for the collapsed vertical sidebar rail.
- *
- * Uses a leading vertical `3dp × 20dp` accent pill on the active Space so the navigation zone
- * visually separates at a glance from rounded-square Essential/tab favicons below it.
- */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun EditorialSpaceRailGlyph(
-    selected: Boolean,
-    accentColor: Color,
-    contentDescriptionText: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    onLongClick: (() -> Unit)? = null,
-    themeDotColor: Color? = null,
-    glyph: @Composable (tint: Color) -> Unit
-) {
-    val reduceMotion = rememberReduceMotion()
-    val colorSpec = if (reduceMotion) snap<Color>() else tween(durationMillis = 160)
-    val floatSpec = if (reduceMotion) snap<Float>() else tween(durationMillis = 200, easing = FastOutSlowInEasing)
-
-    val tint by animateColorAsState(
-        targetValue = if (selected) {
-            accentColor
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
-        },
-        animationSpec = colorSpec,
-        label = "rail_space_glyph_tint"
-    )
-    val indicatorProgress by animateFloatAsState(
-        targetValue = if (selected) 1f else 0f,
-        animationSpec = floatSpec,
-        label = "rail_space_indicator"
-    )
-
-    Box(
-        modifier = modifier
-            .size(48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
-            .semantics(mergeDescendants = true) {
-                role = Role.Tab
-                this.selected = selected
-                contentDescription = contentDescriptionText
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
                 .align(Alignment.CenterStart)
                 .padding(start = 1.dp)
                 .width(3.dp)
                 .height(20.dp)
                 .graphicsLayer {
-                    scaleY = indicatorProgress
-                    alpha = indicatorProgress
+                    val v = indicatorProgress * verticalIndicatorProgressProvider().coerceIn(0f, 1f)
+                    scaleY = v
+                    alpha = v
                 }
                 .clip(CircleShape)
                 .background(accentColor)
         )
 
-        glyph(tint)
-
-        if (themeDotColor != null) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 8.dp, end = 8.dp)
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(themeDotColor)
-            )
-        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 4.dp)
+                .width(18.dp)
+                .height(2.5.dp)
+                .graphicsLayer {
+                    val h = indicatorProgress * (1f - verticalIndicatorProgressProvider().coerceIn(0f, 1f))
+                    scaleX = h
+                    alpha = h
+                }
+                .clip(CircleShape)
+                .background(accentColor)
+        )
     }
 }
 

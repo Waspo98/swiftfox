@@ -5,30 +5,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import app.overbay.swiftfox.ui.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Close
-import app.overbay.swiftfox.ui.icons.rounded.CreateNewFolder
-import app.overbay.swiftfox.ui.icons.rounded.Folder
-import app.overbay.swiftfox.ui.icons.rounded.Shield
-import app.overbay.swiftfox.ui.icons.rounded.Tab
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,16 +28,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
+import androidx.compose.ui.util.lerp
 import app.overbay.swiftfox.data.db.EssentialEntity
 import app.overbay.swiftfox.data.db.PinnedFolderEntity
 import app.overbay.swiftfox.data.db.SpaceEntity
@@ -60,21 +57,28 @@ import app.overbay.swiftfox.ui.components.ReorderModeBanner
 import app.overbay.swiftfox.ui.components.SpaceIconGlyph
 import app.overbay.swiftfox.ui.components.dragReorderContainer
 import app.overbay.swiftfox.ui.components.dragReorderItem
-import app.overbay.swiftfox.ui.components.horizontalFadingEdges
 import app.overbay.swiftfox.ui.components.parseSpaceColorHexOrNull
 import app.overbay.swiftfox.ui.components.rememberDragReorderController
+import app.overbay.swiftfox.ui.icons.rounded.ChevronRight
+import app.overbay.swiftfox.ui.icons.rounded.CreateNewFolder
+import app.overbay.swiftfox.ui.icons.rounded.Shield
 import app.overbay.swiftfox.ui.theme.LocalSwiftfoxBrandAppearance
 import app.overbay.swiftfox.ui.theme.LocalSwiftfoxColors
 import app.overbay.swiftfox.ui.theme.SwiftfoxAppIcon
 import app.overbay.swiftfox.ui.theme.SwiftfoxEmblem
 import app.overbay.swiftfox.ui.theme.SwiftfoxEmblemVariant
 import app.overbay.swiftfox.ui.theme.rememberReduceMotion
-
+import kotlinx.coroutines.flow.first
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
-internal fun ColumnScope.ExpandedSpacesSidebarContent(
+internal fun ColumnScope.UnifiedSpacesSidebarContent(
     state: BrowserUiState,
     isOverlayDrawer: Boolean,
+    isExpandedTarget: Boolean,
+    expandProgressProvider: () -> Float,
+    expandedContentWidthDp: Dp,
     reorderMode: SidebarReorderMode,
     reorderingFolderId: String?,
     onExitReorderMode: () -> Unit,
@@ -91,6 +95,8 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
     onRequestCloseAll: () -> Unit,
     onLongPressSpace: (SpaceEntity) -> Unit,
     onLongPressEssential: (EssentialEntity) -> Unit,
+    onOpenLocalFolderQuickPick: (String) -> Unit,
+    onOpenZenFolderQuickPick: (spaceId: String, folderName: String) -> Unit,
     onLongPressFolder: (PinnedFolderEntity) -> Unit,
     onLongPressTab: (BrowserTabUi) -> Unit,
     onLongPressZenPinned: (ZenPinnedItemEntity) -> Unit,
@@ -98,6 +104,7 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
 ) {
     val foxColors = LocalSwiftfoxColors.current
     val brandAppearance = LocalSwiftfoxBrandAppearance.current
+    val reduceMotion = rememberReduceMotion()
     val emblemVariant = if (state.isPrivateView) {
         SwiftfoxEmblemVariant.PURPLE
     } else {
@@ -105,7 +112,7 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
     }
     val activeSpace = state.activeSpace
 
-    // Drag-and-drop reorder controllers per section (active only in Reorder Mode)
+    // Derived workspace collections (shared across collapsed & expanded states — single tree, single scroll state)
     val essentials = remember(
         state.essentials,
         state.spaces,
@@ -167,6 +174,7 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
         }
     }
 
+    // Drag-and-drop reorder controllers (active only in expanded Reorder Mode)
     val spacesReorder = rememberDragReorderController(
         sourceItems = state.spaces,
         keyOf = { it.id },
@@ -214,49 +222,56 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
         enabled = reorderMode == SidebarReorderMode.OPEN_TABS
     )
 
-    // 1. Header: emblem + active Space title + collapse/close button
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        if (!state.isPrivateView && brandAppearance.syncInApp) {
-            SwiftfoxAppIcon(
-                size = 26.dp,
-                variant = brandAppearance.effectiveAppIconVariant,
-                isLightBackground = brandAppearance.effectiveAppIconLightBackground
-            )
-        } else {
-            SwiftfoxEmblem(
-                size = 24.dp,
-                variant = emblemVariant,
-                isLightBackground = !state.isPrivateView && brandAppearance.isLightChrome
-            )
-        }
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+    // 1. Unified morphing header: emblem + active Space title + rotating collapse/expand chevron (or close)
+    MorphingSidebarHeader(
+        expandProgressProvider = expandProgressProvider,
+        expandedContentWidthDp = expandedContentWidthDp,
+        emblem = {
+            if (!state.isPrivateView && brandAppearance.syncInApp) {
+                SwiftfoxAppIcon(
+                    size = 26.dp,
+                    variant = brandAppearance.effectiveAppIconVariant,
+                    isLightBackground = brandAppearance.effectiveAppIconLightBackground
+                )
+            } else {
+                SwiftfoxEmblem(
+                    size = 25.dp,
+                    variant = emblemVariant,
+                    isLightBackground = !state.isPrivateView && brandAppearance.isLightChrome
+                )
+            }
+        },
+        title = {
             Text(
                 text = if (state.isPrivateView) "Private" else (activeSpace?.name ?: "Spaces"),
                 style = MaterialTheme.typography.titleMedium,
                 color = if (state.isPrivateView) foxColors.privateAccent else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
+                overflow = TextOverflow.Ellipsis
             )
+        },
+        actionButton = {
+            IconButton(
+                onClick = if (isOverlayDrawer) onCloseDrawer else onToggleExpanded,
+                modifier = Modifier.size(48.dp)
+            ) {
+                if (isOverlayDrawer) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close Spaces sidebar"
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = if (isExpandedTarget) "Collapse Spaces sidebar" else "Expand Spaces sidebar",
+                        modifier = Modifier.graphicsLayer {
+                            rotationZ = 180f * expandProgressProvider()
+                        }
+                    )
+                }
+            }
         }
-        IconButton(
-            onClick = if (isOverlayDrawer) onCloseDrawer else onToggleExpanded,
-            modifier = Modifier.size(48.dp)
-        ) {
-            Icon(
-                imageVector = if (isOverlayDrawer) Icons.Rounded.Close else Icons.Rounded.ChevronLeft,
-                contentDescription = if (isOverlayDrawer) "Close Spaces sidebar" else "Collapse Spaces sidebar"
-            )
-        }
-    }
+    )
 
     // Active reorder mode banner for list/grid sections
     val isVerticalListReordering = reorderMode == SidebarReorderMode.ESSENTIALS ||
@@ -280,102 +295,111 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
         )
     }
 
-    // 2. Scrollable Essentials icon grid + Pinned Tabs section + Open Tabs + New Tab row
+    // 2. Single unified scrollable LazyColumn (scroll state preserved 1:1 across rail <-> sidebar morph)
     val displayedEssentials = if (reorderMode == SidebarReorderMode.ESSENTIALS) essentialsReorder.items.toList() else essentials
     val displayedTopLevelPinned = if (reorderMode == SidebarReorderMode.PINNED_TABS) topLevelPinnedReorder.items.toList() else localPinnedEntries
     val displayedZenPinned = if (reorderMode == SidebarReorderMode.ZEN_PINNED) zenPinnedReorder.items.toList() else zenPinned
     val displayedRegularTabs = if (reorderMode == SidebarReorderMode.OPEN_TABS) openTabsReorder.items.toList() else regularTabs
+    val expandedChildWidthDp = if (isOverlayDrawer) {
+        0.dp
+    } else {
+        (expandedContentWidthDp - 16.dp).coerceAtLeast(120.dp)
+    }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxWidth()
             .weight(1f),
         userScrollEnabled = !isVerticalListReordering,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.Top
     ) {
+        // 2a. Essentials: smoothly reflows between 1-column rail stack and 4-column grid
         if (!state.isPrivateView && displayedEssentials.isNotEmpty()) {
             item(key = "sidebar_essentials_grid", contentType = "sidebar_essentials_grid") {
                 val isReorderingEss = reorderMode == SidebarReorderMode.ESSENTIALS
-                Column(
+                val draggingIdx = if (isReorderingEss) {
+                    displayedEssentials.indexOfFirst { it.id == essentialsReorder.draggingKey }
+                } else {
+                    -1
+                }
+                MorphingEssentialsGrid(
+                    expandProgressProvider = expandProgressProvider,
+                    expandedContentWidthDp = expandedContentWidthDp,
+                    draggingIndex = draggingIdx,
                     modifier = Modifier
-                        .fillMaxWidth()
                         .dragReorderContainer(
                             enabled = isReorderingEss,
                             controller = essentialsReorder
                         )
-                        .padding(bottom = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            val gapPx = lerp(8.dp.toPx(), 10.dp.toPx(), expandProgressProvider()).roundToInt()
+                            layout(placeable.width, placeable.height + gapPx) {
+                                placeable.placeRelative(0, 0)
+                            }
+                        }
                 ) {
-                    displayedEssentials.chunked(4).forEach { rowItems ->
-                        val rowHasDragging = isReorderingEss &&
-                            rowItems.any { it.id == essentialsReorder.draggingKey }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .zIndex(if (rowHasDragging) 12f else 0f),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            rowItems.forEach { ess ->
-                                val boundTab = tabByEssentialId[ess.id]
-                                val isEssLoaded = boundTab != null
-                                val isEssActive = boundTab != null && boundTab.id == state.activeTabId
-                                SidebarEssentialTile(
-                                    essential = ess,
-                                    isLoaded = isEssLoaded,
-                                    isActive = isEssActive,
-                                    isPlayingMedia = boundTab?.isPlayingMedia == true,
-                                    isReorderMode = isReorderingEss,
-                                    onClick = {
-                                        if (!isReorderingEss) itemCallbacks.onActivateEssential(ess.id)
-                                    },
-                                    onLongClick = {
-                                        if (!isReorderingEss) onLongPressEssential(ess)
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .dragReorderItem(
-                                            key = ess.id,
-                                            enabled = isReorderingEss,
-                                            controller = essentialsReorder,
-                                            handlePointerInput = false
-                                        )
+                    displayedEssentials.forEach { ess ->
+                        key(ess.id) {
+                            val boundTab = tabByEssentialId[ess.id]
+                            SidebarEssentialTile(
+                                essential = ess,
+                                isLoaded = boundTab != null,
+                                isActive = boundTab != null && boundTab.id == state.activeTabId,
+                                isPlayingMedia = boundTab?.isPlayingMedia == true,
+                                isReorderMode = isReorderingEss,
+                                onClick = {
+                                    if (!isReorderingEss) itemCallbacks.onActivateEssential(ess.id)
+                                },
+                                onLongClick = {
+                                    if (!isReorderingEss) onLongPressEssential(ess)
+                                },
+                                modifier = Modifier.dragReorderItem(
+                                    key = ess.id,
+                                    enabled = isReorderingEss,
+                                    controller = essentialsReorder,
+                                    handlePointerInput = false
                                 )
-                            }
-                            repeat(4 - rowItems.size) {
-                                Spacer(Modifier.weight(1f))
-                            }
+                            )
                         }
                     }
                 }
             }
         }
 
-        // Dedicated Arc/Zen-style Pinned Tabs section (local folders + local pinned tabs + Zen synced pinned items)
+        // 2b. Dedicated Arc/Zen Pinned Tabs section (local folders + local pins + Zen synced pins)
         if (!state.isPrivateView && (displayedTopLevelPinned.isNotEmpty() || displayedZenPinned.isNotEmpty())) {
             item(key = "pinned_section_header", contentType = "sidebar_section_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                MorphingExpandHeightSlot(
+                    expandProgressProvider = expandProgressProvider,
+                    expandedContentWidthDp = expandedContentWidthDp,
+                    bottomSpacingDp = 4.dp
                 ) {
-                    Text(
-                        text = "Pinned",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    if (!isVerticalListReordering) {
-                        IconButton(
-                            onClick = onRequestCreateFolder,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CreateNewFolder,
-                                contentDescription = "New pinned folder",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Pinned",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (!isVerticalListReordering) {
+                            IconButton(
+                                onClick = onRequestCreateFolder,
+                                enabled = isExpandedTarget,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CreateNewFolder,
+                                    contentDescription = "New pinned folder",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -396,24 +420,26 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
                             key = entry.entryKey,
                             contentType = "sidebar_pinned_folder_row"
                         ) {
-                            SidebarCollapsibleFolderRow(
+                            MorphingSidebarFolderRow(
                                 name = folder.name,
                                 itemCount = entry.tabs.size,
                                 customIcon = folder.customIcon,
-                                isExpanded = isExpandedInUi,
+                                isFolderExpanded = isExpandedInUi,
                                 isSyncedZenFolder = false,
                                 hasActiveChild = hasActiveChild,
                                 hasLoadedChild = hasLoadedChild,
                                 isReorderMode = isReorderingTopLevel,
+                                isExpandedTarget = isExpandedTarget,
+                                expandProgressProvider = expandProgressProvider,
+                                expandedContentWidthDp = expandedContentWidthDp,
                                 onToggleExpand = {
                                     if (!isReorderingTopLevel && !isReorderingThisFolderTabs) {
                                         itemCallbacks.onTogglePinnedFolderExpanded(folder.id)
                                     }
                                 },
+                                onOpenQuickPick = { onOpenLocalFolderQuickPick(folder.id) },
                                 onLongPress = {
-                                    if (!isVerticalListReordering) {
-                                        onLongPressFolder(folder)
-                                    }
+                                    if (!isVerticalListReordering) onLongPressFolder(folder)
                                 },
                                 modifier = Modifier
                                     .then(if (!isReorderingTopLevel) Modifier.animateItem() else Modifier)
@@ -425,52 +451,74 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
                             )
                         }
 
-                        if (isExpandedInUi) {
+                        item(
+                            key = "folder_children_${folder.id}",
+                            contentType = "sidebar_folder_children"
+                        ) {
                             val childTabs = if (isReorderingThisFolderTabs) {
                                 folderTabsReorder.items.toList()
                             } else {
                                 entry.tabs
                             }
-                            if (childTabs.isEmpty()) {
-                                item(
-                                    key = "empty_folder_${folder.id}",
-                                    contentType = "sidebar_empty_folder_hint"
+                            FolderChildrenExpandBox(
+                                isFolderExpanded = isExpandedInUi,
+                                sidebarExpandProgressProvider = expandProgressProvider,
+                                isReorderingChildren = isReorderingThisFolderTabs,
+                                reduceMotion = reduceMotion
+                            ) { effectiveProgressProvider ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .dragReorderContainer(
+                                            enabled = isReorderingThisFolderTabs,
+                                            controller = folderTabsReorder
+                                        )
                                 ) {
-                                    Text(
-                                        text = "Empty folder · Long-press a pin to add",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                        modifier = Modifier.padding(start = 26.dp, top = 2.dp, bottom = 4.dp)
-                                    )
-                                }
-                            } else {
-                                items(
-                                    items = childTabs,
-                                    key = { "pinned_${it.id}" },
-                                    contentType = { "sidebar_pinned_tab_row" }
-                                ) { tab ->
-                                    SidebarTabRow(
-                                        tab = tab,
-                                        isActive = !tab.isUnloaded && tab.id == state.activeTabId,
-                                        isPinnedStyle = true,
-                                        isLoaded = !tab.isUnloaded,
-                                        isReorderMode = isReorderingThisFolderTabs,
-                                        onSelect = {
-                                            if (!isReorderingThisFolderTabs) itemCallbacks.onActivatePinnedTab(tab.id)
-                                        },
-                                        onLongPress = {
-                                            if (!isVerticalListReordering) onLongPressTab(tab)
-                                        },
-                                        onClose = { itemCallbacks.onClosePinnedTab(tab.id) },
-                                        modifier = Modifier
-                                            .then(if (!isReorderingThisFolderTabs) Modifier.animateItem() else Modifier)
-                                            .padding(start = 16.dp)
-                                            .dragReorderItem(
-                                                key = tab.id,
-                                                enabled = isReorderingThisFolderTabs,
-                                                controller = folderTabsReorder
-                                            )
-                                    )
+                                    if (childTabs.isEmpty()) {
+                                        Text(
+                                            text = "Empty folder · Long-press a pin to add",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                            modifier = Modifier
+                                                .folderChildUnfold(0, effectiveProgressProvider)
+                                                .padding(start = 26.dp, top = 2.dp, bottom = 8.dp)
+                                        )
+                                    } else {
+                                        childTabs.forEachIndexed { index, tab ->
+                                            key(tab.id) {
+                                                MorphingSidebarTabRow(
+                                                    tab = tab,
+                                                    isActive = !tab.isUnloaded && tab.id == state.activeTabId,
+                                                    isPinnedStyle = true,
+                                                    isLoaded = !tab.isUnloaded,
+                                                    isReorderMode = isReorderingThisFolderTabs,
+                                                    isExpandedTarget = isExpandedTarget,
+                                                    expandProgressProvider = { 1f },
+                                                    expandedContentWidthDp = expandedChildWidthDp,
+                                                    onSelect = {
+                                                        if (!isReorderingThisFolderTabs) itemCallbacks.onActivatePinnedTab(tab.id)
+                                                    },
+                                                    onLongPress = {
+                                                        if (!isVerticalListReordering) onLongPressTab(tab)
+                                                    },
+                                                    onClose = { itemCallbacks.onClosePinnedTab(tab.id) },
+                                                    modifier = Modifier
+                                                        .padding(start = 16.dp)
+                                                        .folderChildUnfold(
+                                                            index = index,
+                                                            effectiveProgressProvider = effectiveProgressProvider,
+                                                            enabled = !isReorderingThisFolderTabs
+                                                        )
+                                                        .dragReorderItem(
+                                                            key = tab.id,
+                                                            enabled = isReorderingThisFolderTabs,
+                                                            controller = folderTabsReorder,
+                                                            handlePointerInput = false
+                                                        )
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -483,12 +531,15 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
                             key = "pinned_${tab.id}",
                             contentType = "sidebar_pinned_tab_row"
                         ) {
-                            SidebarTabRow(
+                            MorphingSidebarTabRow(
                                 tab = tab,
                                 isActive = !tab.isUnloaded && tab.id == state.activeTabId,
                                 isPinnedStyle = true,
                                 isLoaded = !tab.isUnloaded,
                                 isReorderMode = isReorderingPinned,
+                                isExpandedTarget = isExpandedTarget,
+                                expandProgressProvider = expandProgressProvider,
+                                expandedContentWidthDp = expandedContentWidthDp,
                                 onSelect = {
                                     if (!isReorderingPinned && reorderMode != SidebarReorderMode.FOLDER_TABS) {
                                         itemCallbacks.onActivatePinnedTab(tab.id)
@@ -518,11 +569,13 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
                     contentType = { "sidebar_zen_pinned_row" }
                 ) { item ->
                     val boundTab = tabByZenPinnedId[item.id]
-                    SidebarZenPinnedRow(
+                    MorphingSidebarZenPinnedRow(
                         item = item,
                         boundTab = boundTab,
                         isActive = boundTab != null && boundTab.id == state.activeTabId,
                         isReorderMode = true,
+                        expandProgressProvider = expandProgressProvider,
+                        expandedContentWidthDp = expandedContentWidthDp,
                         onClick = {},
                         onLongPress = {},
                         modifier = Modifier.dragReorderItem(
@@ -546,47 +599,65 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
                                 key = zenEntry.entryKey,
                                 contentType = "sidebar_zen_folder_row"
                             ) {
-                                SidebarCollapsibleFolderRow(
+                                MorphingSidebarFolderRow(
                                     name = zenEntry.folderName,
                                     itemCount = zenEntry.items.size,
                                     customIcon = null,
-                                    isExpanded = isExpanded,
+                                    isFolderExpanded = isExpanded,
                                     isSyncedZenFolder = true,
                                     hasActiveChild = hasActive,
                                     hasLoadedChild = hasLoaded,
                                     isReorderMode = false,
+                                    isExpandedTarget = isExpandedTarget,
+                                    expandProgressProvider = expandProgressProvider,
+                                    expandedContentWidthDp = expandedContentWidthDp,
                                     onToggleExpand = {
                                         if (!isVerticalListReordering) {
                                             itemCallbacks.onToggleZenFolderExpanded(state.activeSpaceId, zenEntry.folderName)
                                         }
                                     },
+                                    onOpenQuickPick = {
+                                        onOpenZenFolderQuickPick(state.activeSpaceId, zenEntry.folderName)
+                                    },
                                     onLongPress = null,
                                     modifier = Modifier.animateItem()
                                 )
                             }
-                            if (isExpanded) {
-                                items(
-                                    items = zenEntry.items,
-                                    key = { "zen_${it.id}" },
-                                    contentType = { "sidebar_zen_pinned_row" }
-                                ) { item ->
-                                    val boundTab = tabByZenPinnedId[item.id]
-                                    SidebarZenPinnedRow(
-                                        item = item,
-                                        boundTab = boundTab,
-                                        isActive = boundTab != null && boundTab.id == state.activeTabId,
-                                        isReorderMode = false,
-                                        showFolderSubtitle = false,
-                                        onClick = {
-                                            if (!isVerticalListReordering) itemCallbacks.onActivateZenPinned(item.id)
-                                        },
-                                        onLongPress = {
-                                            if (!isVerticalListReordering) onLongPressZenPinned(item)
-                                        },
-                                        modifier = Modifier
-                                            .animateItem()
-                                            .padding(start = 16.dp)
-                                    )
+                            item(
+                                key = "zen_folder_children_${zenEntry.entryKey}",
+                                contentType = "sidebar_zen_folder_children"
+                            ) {
+                                FolderChildrenExpandBox(
+                                    isFolderExpanded = isExpanded,
+                                    sidebarExpandProgressProvider = expandProgressProvider,
+                                    isReorderingChildren = false,
+                                    reduceMotion = reduceMotion
+                                ) { effectiveProgressProvider ->
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        zenEntry.items.forEachIndexed { index, item ->
+                                            key(item.id) {
+                                                val boundTab = tabByZenPinnedId[item.id]
+                                                MorphingSidebarZenPinnedRow(
+                                                    item = item,
+                                                    boundTab = boundTab,
+                                                    isActive = boundTab != null && boundTab.id == state.activeTabId,
+                                                    isReorderMode = false,
+                                                    expandProgressProvider = { 1f },
+                                                    expandedContentWidthDp = expandedChildWidthDp,
+                                                    showFolderSubtitle = false,
+                                                    onClick = {
+                                                        if (!isVerticalListReordering) itemCallbacks.onActivateZenPinned(item.id)
+                                                    },
+                                                    onLongPress = {
+                                                        if (!isVerticalListReordering) onLongPressZenPinned(item)
+                                                    },
+                                                    modifier = Modifier
+                                                        .padding(start = 16.dp)
+                                                        .folderChildUnfold(index, effectiveProgressProvider)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -598,11 +669,13 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
                                 key = "zen_${item.id}",
                                 contentType = "sidebar_zen_pinned_row"
                             ) {
-                                SidebarZenPinnedRow(
+                                MorphingSidebarZenPinnedRow(
                                     item = item,
                                     boundTab = boundTab,
                                     isActive = boundTab != null && boundTab.id == state.activeTabId,
                                     isReorderMode = false,
+                                    expandProgressProvider = expandProgressProvider,
+                                    expandedContentWidthDp = expandedContentWidthDp,
                                     onClick = {
                                         if (!isVerticalListReordering) itemCallbacks.onActivateZenPinned(item.id)
                                     },
@@ -618,39 +691,54 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
             }
 
             item(key = "pinned_section_divider", contentType = "sidebar_divider") {
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 4.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                )
+                MorphingExpandHeightSlot(
+                    expandProgressProvider = expandProgressProvider,
+                    expandedContentWidthDp = expandedContentWidthDp,
+                    bottomSpacingDp = 4.dp
+                ) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    )
+                }
             }
         }
 
-        // Open Tabs header with Close all button
+        // 2c. Open / Private Tabs header with Close all button
         val canCloseAll = !isVerticalListReordering && WorkspaceTabResolver.hasAnythingToCloseAll(state)
         if (displayedRegularTabs.isNotEmpty() || canCloseAll) {
             item(key = "open_tabs_header", contentType = "sidebar_section_header") {
-                WorkspaceTabsHeaderRow(
-                    title = if (state.isPrivateView) "Private tabs" else "Open tabs",
-                    showCloseAll = canCloseAll,
-                    isPrivate = state.isPrivateView,
-                    onClickCloseAll = onRequestCloseAll
-                )
+                MorphingExpandHeightSlot(
+                    expandProgressProvider = expandProgressProvider,
+                    expandedContentWidthDp = expandedContentWidthDp,
+                    bottomSpacingDp = 4.dp
+                ) {
+                    WorkspaceTabsHeaderRow(
+                        title = if (state.isPrivateView) "Private tabs" else "Open tabs",
+                        showCloseAll = canCloseAll,
+                        isPrivate = state.isPrivateView,
+                        onClickCloseAll = onRequestCloseAll
+                    )
+                }
             }
         }
 
-        // Open Tabs list
+        // 2d. Open / Private Tabs list
         items(
             items = displayedRegularTabs,
             key = { it.id },
             contentType = { "sidebar_tab_row" }
         ) { tab ->
             val isReorderingTabs = reorderMode == SidebarReorderMode.OPEN_TABS
-            SidebarTabRow(
+            MorphingSidebarTabRow(
                 tab = tab,
-                isActive = tab.id == state.activeTabId,
+                isActive = !tab.isUnloaded && tab.id == state.activeTabId,
                 isPinnedStyle = false,
-                isLoaded = true,
+                isLoaded = !tab.isUnloaded,
                 isReorderMode = isReorderingTabs,
+                isExpandedTarget = isExpandedTarget,
+                expandProgressProvider = expandProgressProvider,
+                expandedContentWidthDp = expandedContentWidthDp,
                 onSelect = { if (!isReorderingTabs) onSelectTab(tab.id) },
                 onLongPress = { if (!isReorderingTabs) onLongPressTab(tab) },
                 onClose = { onCloseTab(tab.id) },
@@ -663,74 +751,60 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
                     )
             )
         }
+    }
 
-        item(key = "sidebar_new_tab_row", contentType = "sidebar_new_tab_row") {
-            val newTabIsPrivate = state.isPrivateView
-            val newTabContainerColor = if (newTabIsPrivate) {
-                foxColors.privateAccent
-            } else {
-                MaterialTheme.colorScheme.primary
-            }
-            val newTabContentColor = if (newTabIsPrivate) {
-                foxColors.onPrivateAccent
-            } else {
-                MaterialTheme.colorScheme.onPrimary
-            }
-            val newTabLabel = if (newTabIsPrivate) "Private tab" else "New tab"
+    // 3. Always-reachable New Tab + Private Tab actions (morphs from stacked rail buttons <-> side-by-side row)
+    val newTabIsPrivate = state.isPrivateView
+    val newTabContainerColor = if (newTabIsPrivate) {
+        foxColors.privateAccent
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val newTabContentColor = if (newTabIsPrivate) {
+        foxColors.onPrivateAccent
+    } else {
+        MaterialTheme.colorScheme.onPrimary
+    }
+    val newTabLabel = if (newTabIsPrivate) "Private tab" else "New tab"
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+    MorphingNewTabActions(
+        showPrivateButton = !newTabIsPrivate,
+        expandProgressProvider = expandProgressProvider,
+        newTabButton = {
+            Surface(
+                onClick = onCreateTab,
+                shape = RoundedCornerShape(20.dp),
+                color = newTabContainerColor,
+                contentColor = newTabContentColor,
+                modifier = Modifier.fillMaxSize()
             ) {
-                Surface(
-                    onClick = onCreateTab,
-                    shape = RoundedCornerShape(20.dp),
-                    color = newTabContainerColor,
-                    contentColor = newTabContentColor,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = newTabLabel,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(newTabLabel, style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-                if (!newTabIsPrivate) {
-                    Surface(
-                        onClick = onCreatePrivateTab,
-                        shape = RoundedCornerShape(16.dp),
-                        color = foxColors.privateContainer,
-                        contentColor = foxColors.privateAccent,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shield,
-                                contentDescription = "New private tab",
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
+                MorphingNewTabButtonContent(
+                    label = newTabLabel,
+                    expandProgressProvider = expandProgressProvider
+                )
+            }
+        },
+        privateButton = {
+            Surface(
+                onClick = onCreatePrivateTab,
+                shape = RoundedCornerShape(16.dp),
+                color = foxColors.privateContainer,
+                contentColor = foxColors.privateAccent,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = "New private tab",
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
         }
-    }
+    )
 
-    // 4. Bottom Editorial Bare-Glyph Spaces Switcher & Private Toggle pinned in thumb reach
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f))
+    // 4. Bottom Editorial Spaces Switcher & Private Toggle (anchored in thumb reach in both collapsed & expanded modes)
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f))
 
     if (reorderMode == SidebarReorderMode.SPACES) {
         ReorderModeBanner(
@@ -742,112 +816,183 @@ internal fun ColumnScope.ExpandedSpacesSidebarContent(
 
     val isReorderingSpaces = reorderMode == SidebarReorderMode.SPACES
     val displayedSpaces = if (isReorderingSpaces) spacesReorder.items.toList() else state.spaces
-    val reduceMotion = rememberReduceMotion()
-    val footerListState = rememberLazyListState()
-    val footerCanScrollBackwardState = remember(footerListState) { derivedStateOf { footerListState.canScrollBackward } }
-    val footerCanScrollForwardState = remember(footerListState) { derivedStateOf { footerListState.canScrollForward } }
+    val verticalSpacesScrollState = rememberScrollState()
+    val horizontalSpacesScrollState = rememberScrollState()
+    val spaceStridePx = with(LocalDensity.current) { 56.dp.roundToPx() }
+    val dividerExtraPx = with(LocalDensity.current) { 17.dp.roundToPx() }
 
-    LaunchedEffect(state.activeSpaceId, state.isPrivateView, displayedSpaces.size, isReorderingSpaces) {
+    // Keep inactive scroll axis reset so vertical <-> horizontal morph always aligns cleanly at origin
+    LaunchedEffect(isExpandedTarget) {
+        if (isExpandedTarget) {
+            if (verticalSpacesScrollState.value != 0) verticalSpacesScrollState.scrollTo(0)
+        } else {
+            if (horizontalSpacesScrollState.value != 0) horizontalSpacesScrollState.scrollTo(0)
+        }
+    }
+
+    // Auto-scroll active Space into view once the morph settles on the target axis
+    LaunchedEffect(state.activeSpaceId, state.isPrivateView, displayedSpaces.size, isExpandedTarget, isReorderingSpaces) {
         if (isReorderingSpaces) return@LaunchedEffect
         val targetIndex = if (state.isPrivateView) {
-            displayedSpaces.size + 1 // Spaces + 1 divider item before the Private glyph
+            displayedSpaces.size
         } else {
             displayedSpaces.indexOfFirst { it.id == state.activeSpaceId }
         }
-        if (targetIndex >= 0) {
-            val visible = footerListState.layoutInfo.visibleItemsInfo.any { item ->
-                item.index == targetIndex &&
-                    item.offset >= 0 &&
-                    item.offset + item.size <= footerListState.layoutInfo.viewportEndOffset
-            }
-            if (!visible) {
+        if (targetIndex < 0) return@LaunchedEffect
+
+        val targetProgress = if (isExpandedTarget) 1f else 0f
+        snapshotFlow { abs(expandProgressProvider() - targetProgress) < 0.01f }
+            .first { it }
+        // Let the settled layout pass complete so ScrollState.maxValue and viewportSize are current
+        withFrameNanos { }
+
+        val activeScrollState = if (isExpandedTarget) horizontalSpacesScrollState else verticalSpacesScrollState
+        val viewport = activeScrollState.viewportSize
+        if (viewport > 0) {
+            val dividerOffset = if (isExpandedTarget && state.isPrivateView) dividerExtraPx else 0
+            val targetOffset = (targetIndex * spaceStridePx + dividerOffset).coerceAtLeast(0)
+            val current = activeScrollState.value
+            if (targetOffset < current || targetOffset + spaceStridePx > current + viewport) {
+                val dest = (targetOffset - viewport / 3).coerceIn(0, activeScrollState.maxValue)
                 if (reduceMotion) {
-                    footerListState.scrollToItem(targetIndex)
+                    activeScrollState.scrollTo(dest)
                 } else {
-                    footerListState.animateScrollToItem(targetIndex)
+                    activeScrollState.animateScrollTo(dest)
                 }
             }
         }
     }
 
-    LazyRow(
-        state = footerListState,
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalFadingEdges(
-                showStartFadeProvider = { !isReorderingSpaces && footerCanScrollBackwardState.value },
-                showEndFadeProvider = { !isReorderingSpaces && footerCanScrollForwardState.value },
-                startFadeWidth = 14.dp,
-                endFadeWidth = 22.dp
-            ),
-        userScrollEnabled = !isReorderingSpaces,
-        contentPadding = PaddingValues(vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+    val verticalIndicatorProvider = remember(expandProgressProvider) {
+        { 1f - expandProgressProvider() }
+    }
+
+    MorphingBottomSpacesSwitcher(
+        expandProgressProvider = expandProgressProvider,
+        isExpandedTarget = isExpandedTarget,
+        isReorderingSpaces = isReorderingSpaces,
+        spacesCount = displayedSpaces.size,
+        verticalScrollState = verticalSpacesScrollState,
+        horizontalScrollState = horizontalSpacesScrollState,
+        modifier = Modifier.dragReorderContainer(
+            enabled = isReorderingSpaces,
+            controller = spacesReorder
+        )
     ) {
-        items(
-            items = displayedSpaces,
-            key = { it.id },
-            contentType = { "sidebar_bottom_space_icon" }
-        ) { space ->
-            val selected = !state.isPrivateView && state.activeSpaceId == space.id
-            EditorialSpaceFooterGlyph(
-                selected = selected,
-                accentColor = MaterialTheme.colorScheme.primary,
-                contentDescriptionText = "${space.name} Space",
-                onClick = { if (!isReorderingSpaces) onSelectSpace(space.id) },
-                onLongClick = { if (!isReorderingSpaces) onLongPressSpace(space) },
-                isReorderMode = isReorderingSpaces,
-                themeDotColor = parseSpaceColorHexOrNull(space.themeColorHex),
-                modifier = Modifier
-                    .then(if (!isReorderingSpaces) Modifier.animateItem() else Modifier)
-                    .dragReorderItem(
+        displayedSpaces.forEach { space ->
+            key(space.id) {
+                val selected = !state.isPrivateView && state.activeSpaceId == space.id
+                EditorialSpaceFooterGlyph(
+                    selected = selected,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    contentDescriptionText = "${space.name} Space",
+                    onClick = { if (!isReorderingSpaces) onSelectSpace(space.id) },
+                    onLongClick = { if (!isReorderingSpaces) onLongPressSpace(space) },
+                    isReorderMode = isReorderingSpaces,
+                    themeDotColor = parseSpaceColorHexOrNull(space.themeColorHex),
+                    verticalIndicatorProgressProvider = verticalIndicatorProvider,
+                    modifier = Modifier.dragReorderItem(
                         key = space.id,
                         enabled = isReorderingSpaces,
-                        controller = spacesReorder
+                        controller = spacesReorder,
+                        handlePointerInput = false
                     )
-            ) { glyphTint ->
-                SpaceIconGlyph(
-                    iconKey = space.iconKey,
-                    tint = glyphTint,
-                    size = 20.dp
-                )
+                ) { glyphTint ->
+                    SpaceIconGlyph(
+                        iconKey = space.iconKey,
+                        tint = glyphTint,
+                        size = 20.dp
+                    )
+                }
             }
         }
 
         if (!isReorderingSpaces) {
-            item(key = "sidebar_bottom_divider", contentType = "sidebar_bottom_divider") {
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = 4.dp)
-                        .width(1.dp)
-                        .height(18.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            Box(
+                modifier = Modifier
+                    .layoutId("space_divider")
+                    .padding(horizontal = 4.dp)
+                    .width(1.dp)
+                    .height(18.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            )
+
+            EditorialSpaceFooterGlyph(
+                selected = state.isPrivateView,
+                accentColor = foxColors.privateAccent,
+                contentDescriptionText = "Private Space",
+                onClick = { onTogglePrivate(!state.isPrivateView) },
+                verticalIndicatorProgressProvider = verticalIndicatorProvider,
+                modifier = Modifier.layoutId("space_private")
+            ) { glyphTint ->
+                Icon(
+                    imageVector = Icons.Rounded.Shield,
+                    contentDescription = null,
+                    tint = glyphTint,
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
-            item(key = "sidebar_bottom_private", contentType = "sidebar_bottom_private") {
-                EditorialSpaceFooterGlyph(
-                    selected = state.isPrivateView,
-                    accentColor = foxColors.privateAccent,
-                    contentDescriptionText = "Private Space",
-                    onClick = { onTogglePrivate(!state.isPrivateView) }
-                ) { glyphTint ->
-                    Icon(
-                        imageVector = Icons.Rounded.Shield,
-                        contentDescription = null,
-                        tint = glyphTint,
-                        modifier = Modifier.size(20.dp)
-                    )
+            EditorialFooterActionGlyph(
+                icon = Icons.Rounded.Add,
+                contentDescription = "New Space",
+                onClick = { if (isExpandedTarget) onRequestCreateSpace() },
+                modifier = Modifier.layoutId("space_add")
+            )
+        }
+    }
+}
+
+@Composable
+private fun MorphingNewTabButtonContent(
+    label: String,
+    expandProgressProvider: () -> Float
+) {
+    Layout(
+        content = {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = label,
+                modifier = Modifier
+                    .layoutId("plus_icon")
+                    .size(20.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.layoutId("plus_label")
+            )
+        },
+        modifier = Modifier.fillMaxSize()
+    ) { measurables, constraints ->
+        val p = expandProgressProvider().coerceIn(0f, 1f)
+        val loose = Constraints()
+        val iconPlaceable = measurables.first { it.layoutId == "plus_icon" }.measure(loose)
+        val labelPlaceable = measurables.first { it.layoutId == "plus_label" }.measure(loose)
+
+        val gapPx = 8.dp.roundToPx()
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+
+        val collapsedIconX = ((w - iconPlaceable.width) / 2f).coerceAtLeast(0f)
+        val expandedGroupW = iconPlaceable.width + gapPx + labelPlaceable.width
+        val expandedIconX = ((w - expandedGroupW) / 2f).coerceAtLeast(0f)
+        val iconX = lerp(collapsedIconX, expandedIconX, p).roundToInt()
+        val iconY = ((h - iconPlaceable.height) / 2f).roundToInt()
+
+        val labelAlpha = sidebarRevealAlpha(p, startAt = 0.30f)
+        val labelX = iconX + iconPlaceable.width + gapPx
+        val labelY = ((h - labelPlaceable.height) / 2f).roundToInt()
+
+        layout(w, h) {
+            iconPlaceable.placeRelative(iconX, iconY)
+            if (labelAlpha > 0.001f) {
+                labelPlaceable.placeRelativeWithLayer(labelX, labelY) {
+                    alpha = labelAlpha
+                    translationX = (1f - p) * (-6.dp.toPx())
                 }
-            }
-
-            item(key = "sidebar_bottom_add_space", contentType = "sidebar_bottom_add_space") {
-                EditorialFooterActionGlyph(
-                    icon = Icons.Rounded.Add,
-                    contentDescription = "New Space",
-                    onClick = onRequestCreateSpace
-                )
             }
         }
     }

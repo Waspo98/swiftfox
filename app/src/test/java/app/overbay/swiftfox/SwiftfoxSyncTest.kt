@@ -34,6 +34,8 @@ import app.overbay.swiftfox.features.sync.SwiftfoxSyncResult
 import app.overbay.swiftfox.features.sync.Sync15SwiftfoxClient
 import app.overbay.swiftfox.features.sync.Sync15Transport
 import app.overbay.swiftfox.features.sync.SyncCrypto
+import app.overbay.swiftfox.features.sync.SyncSelection
+import app.overbay.swiftfox.features.sync.formatSyncCompletionSummary
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -1201,5 +1203,44 @@ class SwiftfoxSyncTest {
         assertEquals(0, steadyB.pulledCount)
         assertEquals(0, steadyB.pushedCount)
         assertTrue(steadyB.outgoingBsos.isEmpty())
+    }
+
+    @Test
+    fun syncSelectionAnyEnabledAndCompletionSummaryReflectDisabledCategories() {
+        val allOff = SyncSelection(
+            bookmarks = false,
+            history = false,
+            tabs = false,
+            zenSpaces = false,
+            swiftfox = false
+        )
+        assertFalse(allOff.anyEnabled)
+        assertEquals(
+            "No sync categories enabled",
+            formatSyncCompletionSummary(summaryParts = emptyList(), selection = allOff)
+        )
+
+        val singles = listOf(
+            allOff.copy(bookmarks = true),
+            allOff.copy(history = true),
+            allOff.copy(tabs = true),
+            allOff.copy(zenSpaces = true),
+            allOff.copy(swiftfox = true)
+        )
+        for (single in singles) {
+            assertTrue("Expected anyEnabled=true for $single", single.anyEnabled)
+            assertEquals(
+                "Sync complete",
+                formatSyncCompletionSummary(summaryParts = emptyList(), selection = single)
+            )
+        }
+
+        assertEquals(
+            "Synced 12 bookmarks · Swiftfox data",
+            formatSyncCompletionSummary(
+                summaryParts = listOf("12 bookmarks", "Swiftfox data"),
+                selection = SyncSelection()
+            )
+        )
     }
 }

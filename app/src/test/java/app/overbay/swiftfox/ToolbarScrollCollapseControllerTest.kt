@@ -10,6 +10,7 @@ import app.overbay.swiftfox.ui.browser.PullToRefreshController
 import app.overbay.swiftfox.ui.browser.PullToRefreshVisualState
 import app.overbay.swiftfox.ui.browser.ToolbarCollapseBridge
 import app.overbay.swiftfox.ui.browser.ToolbarScrollCollapseController
+import app.overbay.swiftfox.ui.browser.TopOnlyRestViewportState
 import app.overbay.swiftfox.ui.browser.VerticalDragGestureState
 import app.overbay.swiftfox.ui.browser.ViewportHeightMode
 import app.overbay.swiftfox.ui.browser.computeBottomBarPhase1OverlapPx
@@ -18,6 +19,7 @@ import app.overbay.swiftfox.ui.browser.computeTopBarCollapseSplitProgress
 import app.overbay.swiftfox.ui.browser.computeWebViewHeightPx
 import app.overbay.swiftfox.ui.browser.computeWebViewTranslationYPx
 import app.overbay.swiftfox.ui.browser.resolveViewportHeightMode
+import app.overbay.swiftfox.ui.browser.shouldKeepFullViewportAtRest
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -734,6 +736,331 @@ class ToolbarScrollCollapseControllerTest {
         val revealTy = computeWebViewTranslationYPx(topH, bottomH, 0.90f)
         assertEquals(containerH, revealH)
         assertTrue("WebView must cover down to container bottom during reveal", revealTy + revealH >= containerH)
+    }
+
+    @Test
+    fun topOnlyScrollablePageKeepsFullViewportAcrossRestAndScrollWithZeroRelayout() {
+        val containerH = 2206
+        val topH = 182
+        val bottomH = 0
+
+        // When keepFullViewportAtRest is true in Top-only mode, height stays FULL across every state
+        // (resting expanded, mid-collapse, collapsed, mid-reveal, settled expanded) — zero WebView.onSizeChanged().
+        val states = listOf(
+            0f to false,
+            0.05f to true,
+            0.5f to true,
+            1f to true,
+            0.5f to true,
+            0f to false
+        )
+        for ((p, expanded) in states) {
+            val mode = resolveViewportHeightMode(
+                topBarHeightPx = topH,
+                bottomBarHeightPx = bottomH,
+                collapseProgress = p,
+                expandedViewport = expanded,
+                keepFullViewportAtRest = true
+            )
+            assertEquals("Expected FULL for p=$p expanded=$expanded", ViewportHeightMode.FULL, mode)
+            assertEquals(containerH, computeWebViewHeightPx(containerH, topH, bottomH, mode))
+        }
+
+        // Split mode and Bottom-only mode must still stay INSET_BOTH at rest so fixed footers clear the bottom bar
+        assertEquals(
+            ViewportHeightMode.INSET_BOTH,
+            resolveViewportHeightMode(
+                topBarHeightPx = 182,
+                bottomBarHeightPx = 264,
+                collapseProgress = 0f,
+                expandedViewport = false,
+                keepFullViewportAtRest = true
+            )
+        )
+        assertEquals(
+            ViewportHeightMode.INSET_BOTH,
+            resolveViewportHeightMode(
+                topBarHeightPx = 0,
+                bottomBarHeightPx = 264,
+                collapseProgress = 0f,
+                expandedViewport = false,
+                keepFullViewportAtRest = true
+            )
+        )
+    }
+
+    @Test
+    fun shouldKeepFullViewportAtRestGuardsShortPagesAndDisabledSettingWithoutPingPong() {
+        val containerH = 2206
+        val topH = 182
+        val minOverflow = 440
+
+        // Disabled hide-on-scroll -> never keep FULL at rest
+        assertFalse(
+            shouldKeepFullViewportAtRest(
+                hideToolbarsEnabled = false,
+                topBarHeightPx = topH,
+                bottomBarHeightPx = 0,
+                scrollRange = 5000,
+                scrollExtent = containerH,
+                minScrollableOverflowPx = minOverflow,
+                isFullViewportMeasured = true
+            )
+        )
+
+        // Split / Bottom-only / Side-rail -> never keep FULL at rest
+        assertFalse(
+            shouldKeepFullViewportAtRest(
+                hideToolbarsEnabled = true,
+                topBarHeightPx = topH,
+                bottomBarHeightPx = 264,
+                scrollRange = 5000,
+                scrollExtent = containerH,
+                minScrollableOverflowPx = minOverflow,
+                isFullViewportMeasured = true
+            )
+        )
+        assertFalse(
+            shouldKeepFullViewportAtRest(
+                hideToolbarsEnabled = true,
+                topBarHeightPx = 0,
+                bottomBarHeightPx = 264,
+                scrollRange = 5000,
+                scrollExtent = containerH,
+                minScrollableOverflowPx = minOverflow,
+                isFullViewportMeasured = true
+            )
+        )
+
+        // Unmeasured WebView (scrollExtent == 0) stays optimistically FULL
+        assertTrue(
+            shouldKeepFullViewportAtRest(
+                hideToolbarsEnabled = true,
+                topBarHeightPx = topH,
+                bottomBarHeightPx = 0,
+                scrollRange = 0,
+                scrollExtent = 0,
+                minScrollableOverflowPx = minOverflow,
+                isFullViewportMeasured = true
+            )
+        )
+
+        // 100vh non-scrollable page -> shrinks cleanly to INSET_BOTH
+        assertFalse(
+            shouldKeepFullViewportAtRest(
+                hideToolbarsEnabled = true,
+                topBarHeightPx = topH,
+                bottomBarHeightPx = 0,
+                scrollRange = containerH,
+                scrollExtent = containerH,
+                minScrollableOverflowPx = minOverflow,
+                isFullViewportMeasured = true
+            )
+        )
+
+        // Short page with overflow < (minOverflow - topH) shrinks to INSET_BOTH and still cannot collapse (no ping-pong)
+        val shortRange = containerH + (minOverflow - topH - 10)
+        assertFalse(
+            shouldKeepFullViewportAtRest(
+                hideToolbarsEnabled = true,
+                topBarHeightPx = topH,
+                bottomBarHeightPx = 0,
+                scrollRange = shortRange,
+                scrollExtent = containerH,
+                minScrollableOverflowPx = minOverflow,
+                isFullViewportMeasured = true
+            )
+        )
+        assertTrue(
+            "After shrinking to INSET_BOTH, short page must still stay below collapse threshold",
+            shortRange - (containerH - topH) < minOverflow
+        )
+
+        // Normal scrollable page stays FULL at rest
+        assertTrue(
+            shouldKeepFullViewportAtRest(
+                hideToolbarsEnabled = true,
+                topBarHeightPx = topH,
+                bottomBarHeightPx = 0,
+                scrollRange = 5000,
+                scrollExtent = containerH,
+                minScrollableOverflowPx = minOverflow,
+                isFullViewportMeasured = true
+            )
+        )
+    }
+
+    @Test
+    fun topOnlyRestViewportStateRecoversAfterCancelledSettleAndHonorsSuppression() {
+        val containerH = 2206
+        val topH = 182
+        val minOverflow = 440
+        val state = TopOnlyRestViewportState()
+
+        // 1. Fresh load in progress: optimistic FULL, no settle job yet
+        val loadingOutcome = state.onBind(
+            targetChanged = true,
+            isLoading = true,
+            pageUrl = "https://app.example.com",
+            hideToolbarsEnabled = true,
+            suppressFullViewportAtRest = false,
+            topBarHeightPx = topH,
+            bottomBarHeightPx = 0,
+            scrollRange = 0,
+            scrollExtent = 0,
+            minScrollableOverflowPx = minOverflow
+        )
+        assertTrue(loadingOutcome.keepFullViewportAtRest)
+        assertFalse(loadingOutcome.shouldScheduleSettleCheck)
+
+        // 2. Load finishes on a 100vh non-scrollable page: schedules settle check
+        val finishedOutcome = state.onBind(
+            targetChanged = false,
+            isLoading = false,
+            pageUrl = "https://app.example.com",
+            hideToolbarsEnabled = true,
+            suppressFullViewportAtRest = false,
+            topBarHeightPx = topH,
+            bottomBarHeightPx = 0,
+            scrollRange = containerH,
+            scrollExtent = containerH,
+            minScrollableOverflowPx = minOverflow
+        )
+        assertTrue(finishedOutcome.keepFullViewportAtRest)
+        assertTrue(finishedOutcome.shouldScheduleSettleCheck)
+
+        // 3. User taps within 250ms (cancelling settle job): gestureEnd MUST still be eligible to reschedule
+        assertTrue(
+            state.canScheduleSettleAfterGesture(
+                isLoading = false,
+                hideToolbarsEnabled = true,
+                suppressFullViewportAtRest = false,
+                topBarHeightPx = topH,
+                bottomBarHeightPx = 0
+            )
+        )
+
+        // 4. Rescheduled settle measurement shrinks 100vh page cleanly to INSET_BOTH
+        val settledKeep = state.onSettledMeasurement(
+            hideToolbarsEnabled = true,
+            suppressFullViewportAtRest = false,
+            topBarHeightPx = topH,
+            bottomBarHeightPx = 0,
+            scrollRange = containerH,
+            scrollExtent = containerH,
+            minScrollableOverflowPx = minOverflow,
+            isFullViewportMeasured = true
+        )
+        assertFalse(settledKeep)
+        assertFalse(state.tabAllowsFullViewportAtRest)
+        assertTrue(state.hasCheckedSettledScrollability)
+        assertFalse(
+            state.canScheduleSettleAfterGesture(
+                isLoading = false,
+                hideToolbarsEnabled = true,
+                suppressFullViewportAtRest = false,
+                topBarHeightPx = topH,
+                bottomBarHeightPx = 0
+            )
+        )
+
+        // 5. Navigate to a scrollable page, then open IME / Find-in-Page (suppressFullViewportAtRest = true)
+        val navOutcome = state.onBind(
+            targetChanged = false,
+            isLoading = false,
+            pageUrl = "https://news.example.com",
+            hideToolbarsEnabled = true,
+            suppressFullViewportAtRest = false,
+            topBarHeightPx = topH,
+            bottomBarHeightPx = 0,
+            scrollRange = 5000,
+            scrollExtent = containerH,
+            minScrollableOverflowPx = minOverflow
+        )
+        assertTrue(navOutcome.keepFullViewportAtRest)
+        assertTrue(navOutcome.shouldScheduleSettleCheck)
+
+        val suppressedOutcome = state.onBind(
+            targetChanged = false,
+            isLoading = false,
+            pageUrl = "https://news.example.com",
+            hideToolbarsEnabled = true,
+            suppressFullViewportAtRest = true,
+            topBarHeightPx = topH,
+            bottomBarHeightPx = 0,
+            scrollRange = 5000,
+            scrollExtent = containerH,
+            minScrollableOverflowPx = minOverflow
+        )
+        assertFalse("IME / Find-in-Page / Zapper must force INSET_BOTH at rest", suppressedOutcome.keepFullViewportAtRest)
+        assertTrue(suppressedOutcome.shouldCancelSettleCheck)
+        assertFalse(suppressedOutcome.shouldScheduleSettleCheck)
+
+        // Closing IME restores FULL and schedules the deferred settle check
+        val unsuppressedOutcome = state.onBind(
+            targetChanged = false,
+            isLoading = false,
+            pageUrl = "https://news.example.com",
+            hideToolbarsEnabled = true,
+            suppressFullViewportAtRest = false,
+            topBarHeightPx = topH,
+            bottomBarHeightPx = 0,
+            scrollRange = 5000,
+            scrollExtent = containerH,
+            minScrollableOverflowPx = minOverflow
+        )
+        assertTrue(unsuppressedOutcome.keepFullViewportAtRest)
+        assertTrue(unsuppressedOutcome.shouldScheduleSettleCheck)
+    }
+
+    @Test
+    fun topOnlyRestViewportStateWarmTabSwitchUsesFullThresholdAndStillVerifiesPostLayout() {
+        val containerH = 2206
+        val topH = 182
+        val minOverflow = 440
+        val state = TopOnlyRestViewportState()
+
+        // Warm tab with overflow = 300px (between minOverflow - topH = 258 and minOverflow = 440)
+        // previously measured at FULL height must NOT shrink on tab switch, and must still schedule
+        // post-layout settle verification in case container/posture dimensions changed.
+        val warmScrollableOutcome = state.onBind(
+            targetChanged = true,
+            isLoading = false,
+            pageUrl = "https://article.example.com",
+            hideToolbarsEnabled = true,
+            suppressFullViewportAtRest = false,
+            topBarHeightPx = topH,
+            bottomBarHeightPx = 0,
+            scrollRange = containerH + 300,
+            scrollExtent = containerH,
+            minScrollableOverflowPx = minOverflow
+        )
+        assertTrue(
+            "Warm scrollable tab with overflow in [minOverflow - topH, minOverflow) must stay FULL",
+            warmScrollableOutcome.keepFullViewportAtRest
+        )
+        assertTrue(
+            "Warm tab switch must still run post-layout settle verification",
+            warmScrollableOutcome.shouldScheduleSettleCheck
+        )
+
+        // Warm non-scrollable 100vh tab starts INSET_BOTH immediately with zero flash, yet still
+        // schedules post-layout verification (e.g. if folded/unfolded layout changes scrollability).
+        val shortTabState = TopOnlyRestViewportState()
+        val warmShortOutcome = shortTabState.onBind(
+            targetChanged = true,
+            isLoading = false,
+            pageUrl = "https://short.example.com",
+            hideToolbarsEnabled = true,
+            suppressFullViewportAtRest = false,
+            topBarHeightPx = topH,
+            bottomBarHeightPx = 0,
+            scrollRange = containerH,
+            scrollExtent = containerH,
+            minScrollableOverflowPx = minOverflow
+        )
+        assertFalse(warmShortOutcome.keepFullViewportAtRest)
+        assertTrue(warmShortOutcome.shouldScheduleSettleCheck)
     }
 
     @Test

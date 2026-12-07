@@ -49,6 +49,7 @@ import app.overbay.swiftfox.features.foldable.SiteModeResolver
 import app.overbay.swiftfox.features.icons.CustomIconSpec
 import app.overbay.swiftfox.features.omnibox.OmniboxEngine
 import app.overbay.swiftfox.features.omnibox.OmniboxSearchScope
+import app.overbay.swiftfox.features.sync.SyncSelection
 import app.overbay.swiftfox.features.webapps.PageInstallCandidate
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
@@ -870,7 +871,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun startMozillaSignIn() = startMozillaSignInImpl()
 
-    fun openQrPairing() = openQrPairingImpl()
+    fun startMozillaSignInWithSelection(selection: SyncSelection) =
+        startMozillaSignInWithSelectionImpl(selection)
+
+    fun openQrPairingWithSelection(selection: SyncSelection) =
+        openQrPairingWithSelectionImpl(selection)
 
     fun closeQrPairing() = closeQrPairingImpl()
 

@@ -418,6 +418,22 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setSyncPreferences(
+        bookmarks: Boolean,
+        history: Boolean,
+        tabs: Boolean,
+        zenSpaces: Boolean,
+        swiftfox: Boolean
+    ) {
+        context.swiftfoxDataStore.edit {
+            it[Keys.SYNC_BOOKMARKS] = bookmarks
+            it[Keys.SYNC_HISTORY] = history
+            it[Keys.SYNC_TABS] = tabs
+            it[Keys.SYNC_ZEN_SPACES] = zenSpaces
+            it[Keys.SYNC_SWIFTFOX] = swiftfox
+        }
+    }
+
     suspend fun setSyncBookmarksEnabled(enabled: Boolean) {
         context.swiftfoxDataStore.edit { it[Keys.SYNC_BOOKMARKS] = enabled }
     }

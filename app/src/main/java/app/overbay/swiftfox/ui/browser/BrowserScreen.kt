@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -259,8 +260,15 @@ fun BrowserScreen(
         state.httpsErrorPrompt != null ||
         state.permissionPrompt != null
 
+    val imeInsets = WindowInsets.ime
+    val isImeVisible by remember(imeInsets, density) {
+        derivedStateOf { imeInsets.getBottom(density) > 0 }
+    }
+    val suppressFullViewportAtRest = forceExpandToolbars || isImeVisible
+
     val currentHideToolbarsOnScroll by rememberUpdatedState(state.settings.hideToolbarsOnScroll)
     val currentForceExpandToolbars by rememberUpdatedState(forceExpandToolbars)
+    val currentSuppressFullViewportAtRest by rememberUpdatedState(suppressFullViewportAtRest)
     val currentActiveTabId by rememberUpdatedState(activeTab?.id)
     val currentReduceMotion by rememberUpdatedState(reduceMotion)
 
@@ -542,6 +550,7 @@ fun BrowserScreen(
                                 collapseScope = collapseScope,
                                 isHideToolbarsEnabled = { currentHideToolbarsOnScroll },
                                 isForceExpandToolbars = { currentForceExpandToolbars },
+                                isSuppressFullViewportAtRest = { currentSuppressFullViewportAtRest },
                                 onReloadActiveTab = { viewModel.reloadActiveTab() },
                                 onAnimateCollapseTo = { target -> animateCollapseTo(target) }
                             )
@@ -589,7 +598,17 @@ fun BrowserScreen(
                                     targetWebView.invalidate()
                                 }
                                 val isActiveTab = !isExiting && tab.id == currentActiveTabId
-                                binder.bind(webContainer, targetWebView, isActiveTab)
+                                binder.bind(
+                                    webContainer = webContainer,
+                                    targetWebView = targetWebView,
+                                    isActiveTab = isActiveTab,
+                                    isLoading = tab.isLoading,
+                                    pageUrl = tab.url,
+                                    hideToolbarsEnabled = state.settings.hideToolbarsOnScroll,
+                                    suppressFullViewportAtRest = suppressFullViewportAtRest,
+                                    topBarHeightPx = collapseBridge.chromeHeights.topPx,
+                                    bottomBarHeightPx = collapseBridge.chromeHeights.bottomPx
+                                )
                             },
                             onRelease = { webContainer ->
                                 binder.unbind(webContainer)
@@ -807,7 +826,12 @@ fun BrowserScreen(
                         syncedRemoteTabs = syncedRemoteTabs,
                         onBack = { viewModel.navigateBackFromOverlay() },
                         onSignIn = { viewModel.startMozillaSignIn() },
-                        onPairQr = { viewModel.openQrPairing() },
+                        onSignInWithSelection = { selection ->
+                            viewModel.startMozillaSignInWithSelection(selection)
+                        },
+                        onPairQrWithSelection = { selection ->
+                            viewModel.openQrPairingWithSelection(selection)
+                        },
                         onSyncNow = { viewModel.triggerManualSync() },
                         onSignOut = { viewModel.signOutMozillaSync() },
                         onOpenSyncedTabs = { viewModel.setOverlay(BrowserOverlay.SYNCED_TABS) },

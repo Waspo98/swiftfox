@@ -189,6 +189,7 @@ internal class ToolbarCollapseBridge(
     var topBarHeightPx: Int = 0
     var bottomBarHeightPx: Int = 0
     var activeWebContainer: WebViewContainer? = null
+    var keepFullViewportAtRest: Boolean = false
     var isUserDragging: Boolean = false
     var snapJob: Job? = null
 
@@ -402,7 +403,8 @@ internal class ToolbarCollapseBridge(
                     topBarHeightPx = topBarHeightPx,
                     bottomBarHeightPx = bottomBarHeightPx,
                     collapseProgress = progress,
-                    expandedViewport = progress > 0.001f || (isUserDragging && container.isViewportExpanded)
+                    expandedViewport = progress > 0.001f || (isUserDragging && container.isViewportExpanded),
+                    keepFullViewportAtRest = keepFullViewportAtRest
                 )
             }
             if (container != null && container.isInLayout) {
@@ -411,6 +413,19 @@ internal class ToolbarCollapseBridge(
                 applyViewMetrics()
             }
         }
+    }
+
+    fun updateKeepFullViewportAtRest(keepFull: Boolean) {
+        keepFullViewportAtRest = keepFull
+        val container = activeWebContainer ?: return
+        val progress = renderedProgress
+        container.updateChromeMetrics(
+            topBarHeightPx = topBarHeightPx,
+            bottomBarHeightPx = bottomBarHeightPx,
+            collapseProgress = progress,
+            expandedViewport = progress > 0.001f || (isUserDragging && container.isViewportExpanded),
+            keepFullViewportAtRest = keepFull
+        )
     }
 
     fun applyProgress(progress: Float, expandedViewport: Boolean) {
@@ -422,7 +437,8 @@ internal class ToolbarCollapseBridge(
             topBarHeightPx = topBarHeightPx,
             bottomBarHeightPx = bottomBarHeightPx,
             collapseProgress = clamped,
-            expandedViewport = expandedViewport
+            expandedViewport = expandedViewport,
+            keepFullViewportAtRest = keepFullViewportAtRest
         )
         if (changed) {
             // Flush Compose layer observers synchronously (coalesced to at most once per VSync frame
@@ -555,11 +571,11 @@ internal class VerticalDragGestureState(private val touchSlop: Int) {
 internal const val STAGGER_RASTER_BUFFER_PX = 24
 
 internal enum class ViewportHeightMode {
-    /** Resting expanded: inset by both bars so fixed web footers stay above the bottom bar (or screen bottom). */
+    /** Resting expanded: inset by both bars so fixed web footers stay above the bottom bar (or screen bottom on short/static pages). */
     INSET_BOTH,
     /** Phase 1 of Split mode (bottom bar >= top bar covers rising bottom edge): inset by top bar only so WebView never overhangs. */
     INSET_TOP_ONLY,
-    /** Phase 2 / fully collapsed / bottom-only / active top-only transition: full viewport height (bottom overhang clipped during top-only scroll). */
+    /** Phase 2 / fully collapsed / bottom-only / Top-only scrollable pages: full viewport height with zero mid-scroll relayouts. */
     FULL
 }
 
@@ -636,14 +652,22 @@ internal fun resolveViewportHeightMode(
     topBarHeightPx: Int,
     bottomBarHeightPx: Int,
     collapseProgress: Float,
-    expandedViewport: Boolean
+    expandedViewport: Boolean,
+    keepFullViewportAtRest: Boolean = false
 ): ViewportHeightMode {
-    if (!expandedViewport) return ViewportHeightMode.INSET_BOTH
+    val isTopOnlyOrShortBottom = topBarHeightPx > 0 && bottomBarHeightPx < topBarHeightPx
+    if (!expandedViewport) {
+        return if (keepFullViewportAtRest && isTopOnlyOrShortBottom) {
+            ViewportHeightMode.FULL
+        } else {
+            ViewportHeightMode.INSET_BOTH
+        }
+    }
     val p = collapseProgress.coerceIn(0f, 1f)
     // When there is no bottom bar tall enough to mask the rising WebView bottom edge
-    // (e.g., unfolded Top-only placement where bottomBarHeightPx == 0), expand to FULL
+    // (e.g., unfolded Top-only placement where bottomBarHeightPx == 0), keep FULL
     // during active collapse/reveal so the container clips cleanly with zero bottom gap.
-    if (topBarHeightPx <= 0 || bottomBarHeightPx < topBarHeightPx) {
+    if (topBarHeightPx <= 0 || isTopOnlyOrShortBottom) {
         return ViewportHeightMode.FULL
     }
     val topP = computeTopBarCollapseProgress(topBarHeightPx, bottomBarHeightPx, p)
@@ -651,6 +675,160 @@ internal fun resolveViewportHeightMode(
         ViewportHeightMode.FULL
     } else {
         ViewportHeightMode.INSET_TOP_ONLY
+    }
+}
+
+/**
+ * Determines whether a Top-only / short-bottom page should stay in [ViewportHeightMode.FULL]
+ * even at rest (`collapseProgress == 0f`) to avoid mid-scroll `WebView.onSizeChanged()` reflows
+ * that cause web sticky headers to overshoot and snap back during fast scrolls.
+ *
+ * Returns `false` when [hideToolbarsEnabled] is off, for placements with a full bottom bar, or
+ * when a measured page lacks enough scrollable overflow to ever collapse the toolbar—keeping
+ * short / `100vh` web apps cleanly inset above the screen bottom.
+ */
+internal fun shouldKeepFullViewportAtRest(
+    hideToolbarsEnabled: Boolean,
+    topBarHeightPx: Int,
+    bottomBarHeightPx: Int,
+    scrollRange: Int,
+    scrollExtent: Int,
+    minScrollableOverflowPx: Int,
+    isFullViewportMeasured: Boolean
+): Boolean {
+    if (!hideToolbarsEnabled) return false
+    if (topBarHeightPx <= 0 || bottomBarHeightPx >= topBarHeightPx) return false
+    if (scrollExtent <= 0) return true
+    val overflow = (scrollRange - scrollExtent).coerceAtLeast(0)
+    val threshold = if (isFullViewportMeasured) {
+        (minScrollableOverflowPx - topBarHeightPx).coerceAtLeast(0)
+    } else {
+        minScrollableOverflowPx.coerceAtLeast(0)
+    }
+    return overflow >= threshold
+}
+
+internal data class TopOnlyRestBindOutcome(
+    val keepFullViewportAtRest: Boolean,
+    val shouldScheduleSettleCheck: Boolean,
+    val shouldCancelSettleCheck: Boolean
+)
+
+/**
+ * Per-tab state machine deciding whether a Top-only / short-bottom tab should keep
+ * [ViewportHeightMode.FULL] at rest (`collapseProgress == 0f`) to avoid mid-scroll reflows,
+ * while safely dropping back to [ViewportHeightMode.INSET_BOTH] for short/`100vh` pages,
+ * forced-expanded chrome (Find-in-Page, Zapper), and active soft keyboards (IME).
+ */
+internal class TopOnlyRestViewportState {
+    var tabAllowsFullViewportAtRest: Boolean = true
+        private set
+    var hasCheckedSettledScrollability: Boolean = false
+        private set
+
+    private var lastObservedUrl: String? = null
+    private var lastObservedLoading: Boolean = false
+    private var lastObservedIsTopOnly: Boolean = false
+
+    fun onBind(
+        targetChanged: Boolean,
+        isLoading: Boolean,
+        pageUrl: String?,
+        hideToolbarsEnabled: Boolean,
+        suppressFullViewportAtRest: Boolean,
+        topBarHeightPx: Int,
+        bottomBarHeightPx: Int,
+        scrollRange: Int,
+        scrollExtent: Int,
+        minScrollableOverflowPx: Int
+    ): TopOnlyRestBindOutcome {
+        val isTopOnly = topBarHeightPx > 0 && bottomBarHeightPx < topBarHeightPx
+        val navigationStarted = (pageUrl != null && pageUrl != lastObservedUrl) ||
+            (isLoading && !lastObservedLoading)
+        if (navigationStarted) {
+            hasCheckedSettledScrollability = false
+            tabAllowsFullViewportAtRest = true
+        }
+        if (isTopOnly && !lastObservedIsTopOnly) {
+            hasCheckedSettledScrollability = false
+        }
+        lastObservedUrl = pageUrl
+        lastObservedLoading = isLoading
+        lastObservedIsTopOnly = isTopOnly
+
+        val effectiveAllowed = isTopOnly && hideToolbarsEnabled && !suppressFullViewportAtRest
+        if (targetChanged && !isLoading && effectiveAllowed && scrollExtent > 0) {
+            // Use the FULL-measured threshold optimistically on warm tab switches so scrollable
+            // tabs do not shrink and bounce before the fresh WebViewContainer lays out, while
+            // keeping hasCheckedSettledScrollability false so the post-layout settle check still
+            // verifies after fold/unfold or container resizes.
+            tabAllowsFullViewportAtRest = shouldKeepFullViewportAtRest(
+                hideToolbarsEnabled = true,
+                topBarHeightPx = topBarHeightPx,
+                bottomBarHeightPx = bottomBarHeightPx,
+                scrollRange = scrollRange,
+                scrollExtent = scrollExtent,
+                minScrollableOverflowPx = minScrollableOverflowPx,
+                isFullViewportMeasured = true
+            )
+            hasCheckedSettledScrollability = false
+        }
+
+        val keepFull = effectiveAllowed && tabAllowsFullViewportAtRest
+        val shouldCancel = navigationStarted || !effectiveAllowed
+        val shouldSchedule = !isLoading && effectiveAllowed && !hasCheckedSettledScrollability
+        return TopOnlyRestBindOutcome(
+            keepFullViewportAtRest = keepFull,
+            shouldScheduleSettleCheck = shouldSchedule,
+            shouldCancelSettleCheck = shouldCancel
+        )
+    }
+
+    fun onToolbarCollapsedDuringScroll() {
+        tabAllowsFullViewportAtRest = true
+        hasCheckedSettledScrollability = true
+    }
+
+    fun onSettledMeasurement(
+        hideToolbarsEnabled: Boolean,
+        suppressFullViewportAtRest: Boolean,
+        topBarHeightPx: Int,
+        bottomBarHeightPx: Int,
+        scrollRange: Int,
+        scrollExtent: Int,
+        minScrollableOverflowPx: Int,
+        isFullViewportMeasured: Boolean
+    ): Boolean {
+        if (!hideToolbarsEnabled || suppressFullViewportAtRest) {
+            return false
+        }
+        val keep = shouldKeepFullViewportAtRest(
+            hideToolbarsEnabled = true,
+            topBarHeightPx = topBarHeightPx,
+            bottomBarHeightPx = bottomBarHeightPx,
+            scrollRange = scrollRange,
+            scrollExtent = scrollExtent,
+            minScrollableOverflowPx = minScrollableOverflowPx,
+            isFullViewportMeasured = isFullViewportMeasured
+        )
+        tabAllowsFullViewportAtRest = keep
+        hasCheckedSettledScrollability = true
+        return keep
+    }
+
+    fun canScheduleSettleAfterGesture(
+        isLoading: Boolean,
+        hideToolbarsEnabled: Boolean,
+        suppressFullViewportAtRest: Boolean,
+        topBarHeightPx: Int,
+        bottomBarHeightPx: Int
+    ): Boolean {
+        val isTopOnly = topBarHeightPx > 0 && bottomBarHeightPx < topBarHeightPx
+        return !isLoading &&
+            isTopOnly &&
+            hideToolbarsEnabled &&
+            !suppressFullViewportAtRest &&
+            !hasCheckedSettledScrollability
     }
 }
 
@@ -728,7 +906,12 @@ internal class WebViewContainer(context: Context) : FrameLayout(context), FrameC
         private set
     var isViewportExpanded: Boolean = false
         private set
+    var keepFullViewportAtRest: Boolean = false
+        private set
     private var viewportHeightMode: ViewportHeightMode = ViewportHeightMode.INSET_BOTH
+
+    val isViewportFullHeight: Boolean
+        get() = viewportHeightMode == ViewportHeightMode.FULL
 
     var onGestureStart: (() -> Unit)? = null
     var onGestureDragDelta: ((rawDeltaY: Float, webView: SwiftfoxWebView) -> Float)? = null
@@ -793,14 +976,16 @@ internal class WebViewContainer(context: Context) : FrameLayout(context), FrameC
         topBarHeightPx: Int,
         bottomBarHeightPx: Int,
         collapseProgress: Float,
-        expandedViewport: Boolean
+        expandedViewport: Boolean,
+        keepFullViewportAtRest: Boolean = this.keepFullViewportAtRest
     ) {
         val clampedProgress = collapseProgress.coerceIn(0f, 1f)
         val nextMode = resolveViewportHeightMode(
             topBarHeightPx = topBarHeightPx,
             bottomBarHeightPx = bottomBarHeightPx,
             collapseProgress = clampedProgress,
-            expandedViewport = expandedViewport
+            expandedViewport = expandedViewport,
+            keepFullViewportAtRest = keepFullViewportAtRest
         )
         val prevInset = computeWebViewHeightInsetPx(
             topBarHeightPx = this.topBarHeightPx,
@@ -817,6 +1002,7 @@ internal class WebViewContainer(context: Context) : FrameLayout(context), FrameC
         this.bottomBarHeightPx = bottomBarHeightPx
         this.currentCollapseProgress = clampedProgress
         this.isViewportExpanded = expandedViewport
+        this.keepFullViewportAtRest = keepFullViewportAtRest
         this.viewportHeightMode = nextMode
 
         syncChildTranslation()

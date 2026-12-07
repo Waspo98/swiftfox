@@ -899,12 +899,73 @@ internal class WebViewContainerBinder(
     private val collapseScope: CoroutineScope,
     private val isHideToolbarsEnabled: () -> Boolean,
     private val isForceExpandToolbars: () -> Boolean,
+    private val isSuppressFullViewportAtRest: () -> Boolean = isForceExpandToolbars,
     private val onReloadActiveTab: () -> Unit,
     private val onAnimateCollapseTo: (Float) -> Unit
 ) {
     private var boundContainer: WebViewContainer? = null
     private var boundWebView: SwiftfoxWebView? = null
     private var boundActiveState: Boolean? = null
+    private var lastObservedIsLoading: Boolean = false
+    private val restViewportState = TopOnlyRestViewportState()
+    private var settleScrollabilityJob: Job? = null
+
+    private fun cancelSettleScrollabilityCheck() {
+        settleScrollabilityJob?.cancel()
+        settleScrollabilityJob = null
+    }
+
+    private fun scheduleSettleScrollabilityCheck(
+        webContainer: WebViewContainer,
+        targetWebView: SwiftfoxWebView
+    ) {
+        if (settleScrollabilityJob?.isActive == true) return
+        settleScrollabilityJob = collapseScope.launch {
+            try {
+                for (attempt in 0 until MAX_SETTLE_MEASUREMENT_ATTEMPTS) {
+                    delay(SETTLE_SCROLLABILITY_DELAY_MS)
+                    if (boundActiveState != true ||
+                        boundContainer !== webContainer ||
+                        boundWebView !== targetWebView ||
+                        lastObservedIsLoading
+                    ) {
+                        return@launch
+                    }
+                    if (collapseBridge.renderedProgress > EXPANDED_EPSILON) {
+                        restViewportState.onToolbarCollapsedDuringScroll()
+                        val allowFull = isHideToolbarsEnabled() && !isSuppressFullViewportAtRest()
+                        collapseBridge.updateKeepFullViewportAtRest(allowFull)
+                        return@launch
+                    }
+                    if (collapseBridge.isUserDragging || collapseBridge.snapJob?.isActive == true) {
+                        continue
+                    }
+                    val extent = targetWebView.verticalScrollExtentPx
+                    if (extent <= 0) {
+                        continue
+                    }
+                    val stillHideEnabled = isHideToolbarsEnabled()
+                    val suppressAtRest = isSuppressFullViewportAtRest()
+                    val keep = restViewportState.onSettledMeasurement(
+                        hideToolbarsEnabled = stillHideEnabled,
+                        suppressFullViewportAtRest = suppressAtRest,
+                        topBarHeightPx = collapseBridge.topBarHeightPx,
+                        bottomBarHeightPx = collapseBridge.bottomBarHeightPx,
+                        scrollRange = targetWebView.verticalScrollRangePx,
+                        scrollExtent = extent,
+                        minScrollableOverflowPx = collapseBridge.minScrollableOverflowPx(),
+                        isFullViewportMeasured = webContainer.isViewportFullHeight
+                    )
+                    collapseBridge.updateKeepFullViewportAtRest(keep)
+                    return@launch
+                }
+            } finally {
+                if (settleScrollabilityJob === coroutineContext[Job]) {
+                    settleScrollabilityJob = null
+                }
+            }
+        }
+    }
 
     private val pullProgressCallback: (Float, Boolean) -> Unit = { pullPx, dragging ->
         pullToRefreshVisualState.updatePull(pullPx, dragging)
@@ -914,6 +975,7 @@ internal class WebViewContainerBinder(
         onReloadActiveTab()
     }
     private val gestureStartCallback: () -> Unit = {
+        cancelSettleScrollabilityCheck()
         collapseBridge.isUserDragging = true
         collapseBridge.snapJob?.cancel()
         collapseBridge.cancelFlingWork()
@@ -930,6 +992,11 @@ internal class WebViewContainerBinder(
             forceExpanded = isForceExpandToolbars()
         )
         val next = collapseBridge.controller.collapseProgress
+        if (next > EXPANDED_EPSILON && !restViewportState.tabAllowsFullViewportAtRest) {
+            restViewportState.onToolbarCollapsedDuringScroll()
+            collapseBridge.keepFullViewportAtRest =
+                isHideToolbarsEnabled() && !isSuppressFullViewportAtRest()
+        }
         val host = boundContainer
         collapseBridge.applyProgress(
             progress = next,
@@ -956,6 +1023,19 @@ internal class WebViewContainerBinder(
             webViewTranslatesWithTopBar = collapseBridge.hasTopBar
         )
         onAnimateCollapseTo(target)
+        val host = boundContainer
+        if (host != null &&
+            target <= EXPANDED_EPSILON &&
+            restViewportState.canScheduleSettleAfterGesture(
+                isLoading = lastObservedIsLoading,
+                hideToolbarsEnabled = isHideToolbarsEnabled(),
+                suppressFullViewportAtRest = isSuppressFullViewportAtRest(),
+                topBarHeightPx = collapseBridge.topBarHeightPx,
+                bottomBarHeightPx = collapseBridge.bottomBarHeightPx
+            )
+        ) {
+            scheduleSettleScrollabilityCheck(host, wv)
+        }
         if (handoffFling && kotlin.math.abs(effectiveVelocityY) >= minFling) {
             val flingVy = (-effectiveVelocityY).roundToInt()
             val canScrollInFlingDirection = if (flingVy > 0) {
@@ -990,7 +1070,17 @@ internal class WebViewContainerBinder(
         }
     }
 
-    fun bind(webContainer: WebViewContainer, targetWebView: SwiftfoxWebView, isActiveTab: Boolean) {
+    fun bind(
+        webContainer: WebViewContainer,
+        targetWebView: SwiftfoxWebView,
+        isActiveTab: Boolean,
+        isLoading: Boolean = false,
+        pageUrl: String? = null,
+        hideToolbarsEnabled: Boolean = isHideToolbarsEnabled(),
+        suppressFullViewportAtRest: Boolean = isSuppressFullViewportAtRest(),
+        topBarHeightPx: Int = collapseBridge.topBarHeightPx,
+        bottomBarHeightPx: Int = collapseBridge.bottomBarHeightPx
+    ) {
         val targetChanged = boundContainer !== webContainer ||
             boundWebView !== targetWebView ||
             boundActiveState != isActiveTab
@@ -998,17 +1088,42 @@ internal class WebViewContainerBinder(
         boundContainer = webContainer
         boundWebView = targetWebView
         boundActiveState = isActiveTab
+        lastObservedIsLoading = isLoading
 
         if (isActiveTab) {
             collapseBridge.attachActiveContainer(webContainer)
+            val outcome = restViewportState.onBind(
+                targetChanged = targetChanged,
+                isLoading = isLoading,
+                pageUrl = pageUrl,
+                hideToolbarsEnabled = hideToolbarsEnabled,
+                suppressFullViewportAtRest = suppressFullViewportAtRest,
+                topBarHeightPx = topBarHeightPx,
+                bottomBarHeightPx = bottomBarHeightPx,
+                scrollRange = targetWebView.verticalScrollRangePx,
+                scrollExtent = targetWebView.verticalScrollExtentPx,
+                minScrollableOverflowPx = collapseBridge.minScrollableOverflowPx()
+            )
+            if (outcome.shouldCancelSettleCheck) {
+                cancelSettleScrollabilityCheck()
+            }
+
+            collapseBridge.keepFullViewportAtRest = outcome.keepFullViewportAtRest
+
             val progress = collapseBridge.renderedProgress
             webContainer.updateChromeMetrics(
-                topBarHeightPx = collapseBridge.topBarHeightPx,
-                bottomBarHeightPx = collapseBridge.bottomBarHeightPx,
+                topBarHeightPx = topBarHeightPx,
+                bottomBarHeightPx = bottomBarHeightPx,
                 collapseProgress = progress,
                 expandedViewport = progress > 0.001f ||
-                    (collapseBridge.isUserDragging && webContainer.isViewportExpanded)
+                    (collapseBridge.isUserDragging && webContainer.isViewportExpanded),
+                keepFullViewportAtRest = outcome.keepFullViewportAtRest
             )
+
+            if (outcome.shouldScheduleSettleCheck) {
+                scheduleSettleScrollabilityCheck(webContainer, targetWebView)
+            }
+
             if (targetChanged) {
                 webContainer.onPullToRefreshProgress = pullProgressCallback
                 webContainer.onPullToRefreshTrigger = pullTriggerCallback
@@ -1019,6 +1134,7 @@ internal class WebViewContainerBinder(
                 targetWebView.onScrollMetricsChanged = scrollMetricsCallback
             }
         } else if (targetChanged) {
+            cancelSettleScrollabilityCheck()
             collapseBridge.detachContainer(webContainer)
             webContainer.pullToRefreshEnabled = false
             webContainer.clearGestureCallbacks()
@@ -1028,12 +1144,14 @@ internal class WebViewContainerBinder(
                 topBarHeightPx = collapseBridge.topBarHeightPx,
                 bottomBarHeightPx = collapseBridge.bottomBarHeightPx,
                 collapseProgress = 0f,
-                expandedViewport = false
+                expandedViewport = false,
+                keepFullViewportAtRest = webContainer.keepFullViewportAtRest
             )
         }
     }
 
     fun unbind(webContainer: WebViewContainer) {
+        cancelSettleScrollabilityCheck()
         collapseBridge.detachContainer(webContainer)
         webContainer.pullToRefreshEnabled = false
         webContainer.clearGestureCallbacks()
@@ -1047,5 +1165,10 @@ internal class WebViewContainerBinder(
             boundWebView = null
             boundActiveState = null
         }
+    }
+
+    private companion object {
+        const val SETTLE_SCROLLABILITY_DELAY_MS = 250L
+        const val MAX_SETTLE_MEASUREMENT_ATTEMPTS = 3
     }
 }

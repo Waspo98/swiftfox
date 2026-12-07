@@ -18,6 +18,7 @@ import app.overbay.swiftfox.features.foldable.SiteModeResolver
 import app.overbay.swiftfox.features.icons.LauncherIconManager
 import app.overbay.swiftfox.features.omnibox.OmniboxEngine
 import app.overbay.swiftfox.features.sync.ChromeBookmarkHtmlCodec
+import app.overbay.swiftfox.features.sync.SyncSelection
 import app.overbay.swiftfox.features.userscripts.UserscriptRunAt
 import app.overbay.swiftfox.features.webapps.WebAppDetector
 import app.overbay.swiftfox.features.zapper.ZapperUiState
@@ -34,6 +35,24 @@ import mozilla.components.service.fxa.sync.SyncReason
 import java.util.UUID
 
 
+private suspend fun BrowserViewModel.applySyncSelectionLocked(selection: SyncSelection) {
+    syncPrefsMutex.withLock {
+        prefs.setSyncPreferences(
+            bookmarks = selection.bookmarks,
+            history = selection.history,
+            tabs = selection.tabs,
+            zenSpaces = selection.zenSpaces,
+            swiftfox = selection.swiftfox
+        )
+        app.mozillaSyncCoordinator.updateEnginePreferences(
+            bookmarks = selection.bookmarks,
+            history = selection.history,
+            tabs = selection.tabs
+        )
+        app.mozillaSyncCoordinator.onZenSpacesSyncEnabledChanged(selection.zenSpaces)
+    }
+}
+
 internal fun BrowserViewModel.startMozillaSignInImpl() {
     viewModelScope.launch {
         app.mozillaSyncCoordinator.beginOAuthSignIn()
@@ -46,8 +65,24 @@ internal fun BrowserViewModel.startMozillaSignInImpl() {
     }
 }
 
-internal fun BrowserViewModel.openQrPairingImpl() {
-    _uiState.update { it.copy(isQrPairingOpen = true) }
+internal fun BrowserViewModel.startMozillaSignInWithSelectionImpl(selection: SyncSelection) {
+    viewModelScope.launch {
+        applySyncSelectionLocked(selection)
+        app.mozillaSyncCoordinator.beginOAuthSignIn()
+            .onSuccess { authUrl ->
+                _uiState.update { it.copy(fxaAuthUrl = authUrl) }
+            }
+            .onFailure { err ->
+                showSnackbar("Could not open Mozilla sign-in: ${err.message ?: "error"}")
+            }
+    }
+}
+
+internal fun BrowserViewModel.openQrPairingWithSelectionImpl(selection: SyncSelection) {
+    viewModelScope.launch {
+        applySyncSelectionLocked(selection)
+        _uiState.update { it.copy(isQrPairingOpen = true) }
+    }
 }
 
 internal fun BrowserViewModel.closeQrPairingImpl() {

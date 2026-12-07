@@ -505,6 +505,15 @@ class MozillaSyncCoordinator(
                 val authType = uri.getQueryParameter("action").toAuthType()
 
                 val mgr = accountManager ?: error("Mozilla Sync runtime unavailable")
+                // Ensure Mozilla's SyncEnginesStorage reflects the user's pre-sign-in selections
+                // immediately before finishAuthentication() triggers FxaAccountManager's FirstSync.
+                val currentSettings = prefs.settingsFlow.first()
+                updateEnginePreferences(
+                    bookmarks = currentSettings.syncBookmarksEnabled,
+                    history = currentSettings.syncHistoryEnabled,
+                    tabs = currentSettings.syncTabsEnabled
+                )
+                onZenSpacesSyncEnabledChanged(currentSettings.syncZenSpacesEnabled)
                 val ok = mgr.finishAuthentication(
                     FxaAuthData(
                         authType = authType,
@@ -673,11 +682,16 @@ class MozillaSyncCoordinator(
                     val now = System.currentTimeMillis()
                     lastForegroundSyncAtMs = now
                     prefs.setSyncLastTimestampMs(now)
-                    val summary = if (summaryParts.isEmpty()) {
-                        "Sync complete"
-                    } else {
-                        "Synced ${summaryParts.joinToString(" · ")}"
-                    }
+                    val summary = formatSyncCompletionSummary(
+                        summaryParts = summaryParts,
+                        selection = SyncSelection(
+                            bookmarks = settings.syncBookmarksEnabled,
+                            history = settings.syncHistoryEnabled,
+                            tabs = settings.syncTabsEnabled,
+                            zenSpaces = settings.syncZenSpacesEnabled,
+                            swiftfox = settings.syncSwiftfoxEnabled
+                        )
+                    )
                     _status.update {
                         it.copy(
                             isSyncing = false,

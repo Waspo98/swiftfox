@@ -56,9 +56,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.overbay.swiftfox.data.db.SyncedRemoteTabEntity
 import app.overbay.swiftfox.features.sync.SyncAccountState
+import app.overbay.swiftfox.features.sync.SyncSelection
 import app.overbay.swiftfox.ui.browser.BrowserUiState
 import app.overbay.swiftfox.ui.components.SwiftfoxSegmentedControl
 import app.overbay.swiftfox.ui.theme.LocalSwiftfoxBrandAppearance
@@ -86,7 +89,8 @@ fun SyncOverlay(
     syncedRemoteTabs: List<SyncedRemoteTabEntity> = emptyList(),
     onBack: () -> Unit,
     onSignIn: () -> Unit,
-    onPairQr: () -> Unit,
+    onSignInWithSelection: (SyncSelection) -> Unit,
+    onPairQrWithSelection: (SyncSelection) -> Unit,
     onSyncNow: () -> Unit,
     onSignOut: () -> Unit,
     onOpenSyncedTabs: () -> Unit,
@@ -104,6 +108,13 @@ fun SyncOverlay(
     val remoteTabGroups = remember(syncedRemoteTabs) { BrowserUiState.groupRemoteTabs(syncedRemoteTabs) }
     val intervals = remember { listOf(0 to "Manual", 30 to "30 min", 60 to "1 hour", 240 to "4 hours") }
     var showSignOutDialog by remember { mutableStateOf(false) }
+    var pendingSetupMode by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(syncStatus.accountState) {
+        if (syncStatus.accountState !is SyncAccountState.SignedOut) {
+            pendingSetupMode = null
+        }
+    }
 
     val layoutDirection = LocalLayoutDirection.current
     Scaffold(
@@ -225,7 +236,7 @@ fun SyncOverlay(
 
                             val isAuthenticating = account is SyncAccountState.Authenticating
                             Button(
-                                onClick = onSignIn,
+                                onClick = { pendingSetupMode = SETUP_MODE_SIGN_IN },
                                 enabled = syncStatus.isEngineAvailable && !isAuthenticating,
                                 shape = RoundedCornerShape(22.dp),
                                 modifier = Modifier
@@ -249,7 +260,7 @@ fun SyncOverlay(
                             }
 
                             OutlinedButton(
-                                onClick = onPairQr,
+                                onClick = { pendingSetupMode = SETUP_MODE_PAIR_QR },
                                 enabled = syncStatus.isEngineAvailable && !isAuthenticating,
                                 shape = RoundedCornerShape(20.dp),
                                 modifier = Modifier
@@ -615,6 +626,30 @@ fun SyncOverlay(
         }
     }
 
+    val activeSetupMode = pendingSetupMode
+    if (activeSetupMode != null && syncStatus.accountState is SyncAccountState.SignedOut) {
+        val isQrPairing = activeSetupMode == SETUP_MODE_PAIR_QR
+        SyncSetupDialog(
+            initialSelection = SyncSelection(
+                bookmarks = settings.syncBookmarksEnabled,
+                history = settings.syncHistoryEnabled,
+                tabs = settings.syncTabsEnabled,
+                zenSpaces = settings.syncZenSpacesEnabled,
+                swiftfox = settings.syncSwiftfoxEnabled
+            ),
+            isQrPairing = isQrPairing,
+            onDismiss = { pendingSetupMode = null },
+            onConfirm = { selection ->
+                pendingSetupMode = null
+                if (isQrPairing) {
+                    onPairQrWithSelection(selection)
+                } else {
+                    onSignInWithSelection(selection)
+                }
+            }
+        )
+    }
+
     if (showSignOutDialog) {
         AlertDialog(
             onDismissRequest = { showSignOutDialog = false },
@@ -641,6 +676,9 @@ fun SyncOverlay(
     }
 }
 
+private const val SETUP_MODE_SIGN_IN = "sign_in"
+private const val SETUP_MODE_PAIR_QR = "pair_qr"
+
 @Composable
 private fun SyncSectionCard(
     title: String,
@@ -666,7 +704,7 @@ private fun SyncSectionCard(
 }
 
 @Composable
-private fun SyncSwitchRow(
+internal fun SyncSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,

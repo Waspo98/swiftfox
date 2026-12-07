@@ -32,6 +32,30 @@ data class SyncStatusSnapshot(
     val swiftfoxStatusNote: String? = null
 )
 
+data class SyncSelection(
+    val bookmarks: Boolean = true,
+    val history: Boolean = true,
+    val tabs: Boolean = true,
+    val zenSpaces: Boolean = true,
+    val swiftfox: Boolean = true
+) {
+    val anyEnabled: Boolean
+        get() = bookmarks || history || tabs || zenSpaces || swiftfox
+}
+
+internal fun formatSyncCompletionSummary(
+    summaryParts: List<String>,
+    selection: SyncSelection
+): String = if (summaryParts.isEmpty()) {
+    if (!selection.anyEnabled) {
+        "No sync categories enabled"
+    } else {
+        "Sync complete"
+    }
+} else {
+    "Synced ${summaryParts.joinToString(" · ")}"
+}
+
 data class RemoteDeviceTabsGroup(
     val deviceId: String,
     val deviceName: String,

@@ -352,6 +352,7 @@ internal fun BrowserViewModel.observePersistence() {
 
     viewModelScope.launch {
         prefs.migrateLegacyUnfoldedDesktopDefaultIfNeeded()
+        prefs.migrateLegacyConfirmExitDefaultIfNeeded()
         val currentSettings = prefs.settingsFlow.first()
         if (!currentSettings.hasClearedLegacyWebDarkOverrides) {
             val cleanupGen = siteOverrideWrites.beginWrite()
@@ -501,14 +502,18 @@ internal fun BrowserViewModel.observePersistence() {
                 else pendingIncomingIntents.toList().also { pendingIncomingIntents.clear() }
             }
             queued.forEach { incoming ->
-                createTab(
+                val previousActiveId = _uiState.value.activeTab?.takeIf { !it.isPrivate }?.id
+                val created = createTab(
                     url = incoming.url,
                     isPrivate = false,
                     selectImmediately = true,
-                    parentTabId = null,
+                    parentTabId = if (incoming.isExternalApp) previousActiveId else null,
                     dismissAllOverlays = true,
                     openedFromExternalApp = incoming.isExternalApp
                 )
+                if (incoming.isExternalApp) {
+                    _uiState.update { it.copy(immediateExternalReturnTabId = created.id) }
+                }
             }
             syncActiveTabProgressAndBlocked()
             runAutoClearStaleTabsIfNeeded()

@@ -104,7 +104,8 @@ internal fun BrowserViewModel.applyTabSelectionTransition(
     selectImmediately: Boolean,
     closeFoldedSidebar: Boolean,
     closeTabSwitcher: Boolean,
-    dismissAllOverlays: Boolean
+    dismissAllOverlays: Boolean,
+    parentTabId: String? = null
 ): BrowserUiState {
     val nextActiveSpaceId = if (
         selectImmediately &&
@@ -145,6 +146,15 @@ internal fun BrowserViewModel.applyTabSelectionTransition(
         httpsErrorPrompt = if (selectImmediately) null else state.httpsErrorPrompt,
         permissionPrompt = if (selectImmediately) null else state.permissionPrompt,
         pendingPinCloseTarget = if (selectImmediately) null else state.pendingPinCloseTarget,
+        immediateExternalReturnTabId = if (
+            !selectImmediately ||
+            selectedTabId == state.immediateExternalReturnTabId ||
+            (parentTabId != null && parentTabId == state.immediateExternalReturnTabId)
+        ) {
+            state.immediateExternalReturnTabId
+        } else {
+            null
+        },
         isExitConfirmDialogVisible = if (selectImmediately) false else state.isExitConfirmDialogVisible
     )
 }
@@ -306,7 +316,8 @@ internal fun BrowserViewModel.createTabImpl(
             selectImmediately = selectImmediately,
             closeFoldedSidebar = closeFoldedSidebar,
             closeTabSwitcher = closeTabSwitcher,
-            dismissAllOverlays = dismissAllOverlays
+            dismissAllOverlays = dismissAllOverlays,
+            parentTabId = tab.parentTabId
         )
     }
 
@@ -398,6 +409,11 @@ internal fun BrowserViewModel.selectTabImpl(tabId: String) {
             httpsErrorPrompt = if (previousActive != tabId) null else state.httpsErrorPrompt,
             permissionPrompt = if (previousActive != tabId) null else state.permissionPrompt,
             pendingPinCloseTarget = null,
+            immediateExternalReturnTabId = if (tabId != state.immediateExternalReturnTabId) {
+                null
+            } else {
+                state.immediateExternalReturnTabId
+            },
             isExitConfirmDialogVisible = false
         )
     }
@@ -612,6 +628,14 @@ internal fun BrowserViewModel.closeTabInternal(
             externalAppPrompt = if (current.externalAppPrompt?.tabId == tabId || wasActive) null else current.externalAppPrompt,
             httpsErrorPrompt = if (current.httpsErrorPrompt?.tabId == tabId || wasActive) null else current.httpsErrorPrompt,
             permissionPrompt = if (current.permissionPrompt?.tabId == tabId || wasActive) null else current.permissionPrompt,
+            immediateExternalReturnTabId = if (
+                current.immediateExternalReturnTabId == tabId ||
+                (wasActive && nextActiveId != current.immediateExternalReturnTabId)
+            ) {
+                null
+            } else {
+                current.immediateExternalReturnTabId
+            },
             isExitConfirmDialogVisible = false
         )
     }

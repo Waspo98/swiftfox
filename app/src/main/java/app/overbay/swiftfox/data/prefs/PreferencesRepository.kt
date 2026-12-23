@@ -90,6 +90,7 @@ class PreferencesRepository(private val context: Context) {
         val HAS_SEEDED_DEFAULTS = booleanPreferencesKey("has_seeded_defaults")
         val CLEARED_LEGACY_WEB_DARK_OVERRIDES = booleanPreferencesKey("cleared_legacy_web_dark_overrides")
         val MIGRATED_UNFOLDED_DEFAULT_SITE_MODE = booleanPreferencesKey("migrated_unfolded_default_site_mode")
+        val MIGRATED_CONFIRM_EXIT_DEFAULT = booleanPreferencesKey("migrated_confirm_exit_default")
     }
 
     val settingsFlow: Flow<BrowserSettings> = context.swiftfoxDataStore.data
@@ -152,7 +153,7 @@ class PreferencesRepository(private val context: Context) {
                 swipeUrlBarSwitchTabs = prefs[Keys.SWIPE_URL_BAR_TABS] ?: true,
                 hideToolbarsOnScroll = prefs[Keys.HIDE_TOOLBARS_ON_SCROLL] ?: true,
                 confirmClosePinnedOnSecondTap = prefs[Keys.CONFIRM_CLOSE_PINNED_SECOND_TAP] ?: true,
-                confirmExitOnBack = prefs[Keys.CONFIRM_EXIT_ON_BACK] ?: true,
+                confirmExitOnBack = prefs[Keys.CONFIRM_EXIT_ON_BACK] ?: false,
                 tabAutoClearDuration = parseEnum(
                     prefs[Keys.TAB_AUTO_CLEAR_DURATION],
                     TabAutoClearDuration.WEEK_1
@@ -485,6 +486,22 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.MIGRATED_UNFOLDED_DEFAULT_SITE_MODE] = true
             if (prefs[Keys.UNFOLDED_SITE_MODE] == SiteMode.DESKTOP.name) {
                 prefs[Keys.UNFOLDED_SITE_MODE] = SiteMode.MOBILE.name
+                prefs[Keys.SWIFTFOX_SETTINGS_UPDATED_AT] = System.currentTimeMillis()
+                updatedSyncedPref = true
+            }
+        }
+        if (updatedSyncedPref) {
+            _localSettingsMutationRevision.update { it + 1L }
+        }
+    }
+
+    suspend fun migrateLegacyConfirmExitDefaultIfNeeded() {
+        var updatedSyncedPref = false
+        context.swiftfoxDataStore.edit { prefs ->
+            if (prefs[Keys.MIGRATED_CONFIRM_EXIT_DEFAULT] == true) return@edit
+            prefs[Keys.MIGRATED_CONFIRM_EXIT_DEFAULT] = true
+            if (prefs[Keys.CONFIRM_EXIT_ON_BACK] == true) {
+                prefs[Keys.CONFIRM_EXIT_ON_BACK] = false
                 prefs[Keys.SWIFTFOX_SETTINGS_UPDATED_AT] = System.currentTimeMillis()
                 updatedSyncedPref = true
             }

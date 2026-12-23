@@ -1098,6 +1098,7 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
     private fun observePersistence() {
         viewModelScope.launch {
             prefs.migrateLegacyUnfoldedDesktopDefaultIfNeeded()
+            prefs.migrateLegacyConfirmExitDefaultIfNeeded()
             prefs.settingsFlow.collectLatest { newSettings ->
                 val old = _uiState.value.settings
                 val wasLoaded = _uiState.value.hasLoadedSettings

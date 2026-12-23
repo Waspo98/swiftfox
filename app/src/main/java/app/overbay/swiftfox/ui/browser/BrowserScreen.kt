@@ -110,7 +110,7 @@ fun BrowserScreen(
     onEnterPip: () -> Unit,
     onOpenDefaultBrowserSettings: () -> Unit,
     onExitFullscreenVideo: () -> Unit,
-    onExitApp: () -> Unit
+    onExitApp: (afterDialogDismiss: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -173,6 +173,7 @@ fun BrowserScreen(
         state.isFoldedSidebarOpen ||
         state.findInPage.visible ||
         state.canActiveTabGoBack ||
+        state.canImmediateExternalBackExit ||
         state.settings.confirmExitOnBack
 
     BackHandler(enabled = shouldHandleBack) {
@@ -193,8 +194,9 @@ fun BrowserScreen(
             else -> {
                 when (viewModel.handleSystemBackNavigation()) {
                     SystemBackOutcome.CONSUMED -> Unit
+                    SystemBackOutcome.EXIT_TO_CALLING_APP -> onExitApp(false)
                     SystemBackOutcome.CONFIRM_EXIT -> viewModel.showExitConfirmDialog()
-                    SystemBackOutcome.EXIT_IMMEDIATELY -> onExitApp()
+                    SystemBackOutcome.EXIT_IMMEDIATELY -> onExitApp(false)
                 }
             }
         }
@@ -1205,7 +1207,7 @@ fun BrowserScreen(
                 onDismiss = { viewModel.dismissExitConfirmDialog() },
                 onConfirmExit = {
                     viewModel.dismissExitConfirmDialog()
-                    onExitApp()
+                    onExitApp(true)
                 }
             )
         }

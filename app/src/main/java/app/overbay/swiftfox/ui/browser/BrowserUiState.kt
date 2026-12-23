@@ -171,6 +171,7 @@ data class BrowserUiState(
     val isQrPairingOpen: Boolean = false,
     val pwaCandidatesByTab: Map<String, PageInstallCandidate> = emptyMap(),
     val installSheetCandidate: PageInstallCandidate? = null,
+    val immediateExternalReturnTabId: String? = null,
     val isExitConfirmDialogVisible: Boolean = false
 ) {
     val activeTabPwaCandidate: PageInstallCandidate?
@@ -187,6 +188,9 @@ data class BrowserUiState(
             if (tab.isStartPage) return false
             return tab.canGoBack || WorkspaceTabResolver.resolveBackCloseAction(this) != null
         }
+
+    val canImmediateExternalBackExit: Boolean
+        get() = WorkspaceTabResolver.isImmediateExternalReturnTab(this)
 
     val visibleTabs: List<BrowserTabUi>
         get() = if (isPrivateView) {

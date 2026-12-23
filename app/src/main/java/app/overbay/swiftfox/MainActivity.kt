@@ -250,7 +250,7 @@ class MainActivity : ComponentActivity() {
                         onEnterPip = { enterSwiftfoxPip() },
                         onOpenDefaultBrowserSettings = { requestDefaultBrowserRole() },
                         onExitFullscreenVideo = { exitFullscreenVideo() },
-                        onExitApp = { moveTaskToBack(true) }
+                        onExitApp = { afterDialogDismiss -> exitToPreviousOrBackground(afterDialogDismiss) }
                     )
                 }
             }
@@ -264,6 +264,23 @@ class MainActivity : ComponentActivity() {
         super.onConfigurationChanged(newConfig)
         viewModel.updateSystemDarkTheme(isNightConfiguration(newConfig))
         configChangeTicks.value = configChangeTicks.value + 1
+    }
+
+    private fun exitToPreviousOrBackground(afterDialogDismiss: Boolean = false) {
+        val performExit = {
+            if (!isFinishing && !isDestroyed) {
+                if (!isTaskRoot) {
+                    finish()
+                } else if (!moveTaskToBack(true)) {
+                    finish()
+                }
+            }
+        }
+        if (afterDialogDismiss) {
+            window.decorView.post(performExit)
+        } else {
+            performExit()
+        }
     }
 
     private fun applyApplicationNightMode(themeMode: ThemeMode) {

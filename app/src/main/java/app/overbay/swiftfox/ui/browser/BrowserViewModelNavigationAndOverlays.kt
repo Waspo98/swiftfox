@@ -84,6 +84,7 @@ internal fun BrowserViewModel.navigateActiveTabImpl(url: String) {
             externalAppPrompt = null,
             httpsErrorPrompt = null,
             permissionPrompt = null,
+            immediateExternalReturnTabId = null,
             isExitConfirmDialogVisible = false
         )
     }
@@ -153,6 +154,13 @@ internal fun BrowserViewModel.openExternalIncomingIntentImpl(intent: Intent?) {
     if (intent.action == Intent.ACTION_MAIN ||
         (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
     ) {
+        _uiState.update {
+            if (it.immediateExternalReturnTabId != null) {
+                it.copy(immediateExternalReturnTabId = null)
+            } else {
+                it
+            }
+        }
         return
     }
     val launchedWebAppId = intent.getStringExtra(WebAppShortcutManager.EXTRA_WEB_APP_ID)
@@ -197,14 +205,18 @@ internal fun BrowserViewModel.openExternalIncomingIntentImpl(intent: Intent?) {
         }
     }
     if (!enqueueOnly) {
-        createTab(
+        val previousActiveId = _uiState.value.activeTab?.takeIf { !it.isPrivate }?.id
+        val created = createTab(
             url = targetUrl,
             isPrivate = false,
             selectImmediately = true,
-            parentTabId = null,
+            parentTabId = if (isExternalApp) previousActiveId else null,
             dismissAllOverlays = true,
             openedFromExternalApp = isExternalApp
         )
+        if (isExternalApp) {
+            _uiState.update { it.copy(immediateExternalReturnTabId = created.id) }
+        }
     }
 }
 
@@ -283,6 +295,8 @@ internal fun BrowserViewModel.applyOmniboxSuggestionQueryImpl(query: String) {
 enum class SystemBackOutcome {
     /** Handled inside Swiftfox (WebView back, closed tab, or returned to a New Tab page). */
     CONSUMED,
+    /** Closed an immediate external-launch tab and should return immediately to the calling app. */
+    EXIT_TO_CALLING_APP,
     /** On the New Tab page with exit confirmation enabled: prompt user before leaving Swiftfox. */
     CONFIRM_EXIT,
     /** On the New Tab page with exit confirmation disabled: leave Swiftfox immediately. */
@@ -351,6 +365,16 @@ internal fun BrowserViewModel.handleSystemBackNavigationImpl(): SystemBackOutcom
         if (session != null && session.canGoBack()) {
             session.goBack()
             return SystemBackOutcome.CONSUMED
+        }
+        if (WorkspaceTabResolver.isImmediateExternalReturnTab(state)) {
+            closeTabInternal(
+                tabId = active.id,
+                allowDeletingPinned = false,
+                showClosedSnackbar = false,
+                explicitPreferredTabId = active.parentTabId,
+                allowCrossModePreferred = true
+            )
+            return SystemBackOutcome.EXIT_TO_CALLING_APP
         }
         if (performBackCloseAction(state, active)) {
             return SystemBackOutcome.CONSUMED

@@ -1301,4 +1301,73 @@ class WorkspaceTabResolverTest {
         )
         assertTrue(pinnedState.canActiveTabGoBack)
     }
+
+    @Test
+    fun isImmediateExternalReturnTab_trueOnlyForMatchingRegularExternalTab() {
+        val externalTab = BrowserTabUi(
+            id = "tab_ext",
+            spaceId = "space_personal",
+            title = "Gemini Link",
+            url = "https://example.com/article",
+            openedFromExternalApp = true
+        )
+        val regularTab = BrowserTabUi(
+            id = "tab_regular",
+            spaceId = "space_personal",
+            title = "Regular",
+            url = "https://regular.example",
+            openedFromExternalApp = false
+        )
+        val pinnedExternal = externalTab.copy(id = "tab_pin_ext", isPinned = true)
+        val boundExternal = externalTab.copy(id = "tab_bound_ext", essentialId = "ess_1")
+        val startPageExternal = externalTab.copy(id = "tab_start_ext", url = OmniboxEngine.NEW_TAB_URL)
+
+        val immediateState = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(regularTab, externalTab),
+            activeTabId = externalTab.id,
+            immediateExternalReturnTabId = externalTab.id
+        )
+        assertTrue(WorkspaceTabResolver.isImmediateExternalReturnTab(immediateState))
+        assertTrue(immediateState.canImmediateExternalBackExit)
+
+        val nullIdState = immediateState.copy(immediateExternalReturnTabId = null)
+        assertFalse(WorkspaceTabResolver.isImmediateExternalReturnTab(nullIdState))
+        assertFalse(nullIdState.canImmediateExternalBackExit)
+
+        val mismatchedIdState = immediateState.copy(immediateExternalReturnTabId = regularTab.id)
+        assertFalse(WorkspaceTabResolver.isImmediateExternalReturnTab(mismatchedIdState))
+        assertFalse(mismatchedIdState.canImmediateExternalBackExit)
+
+        val pinnedState = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(pinnedExternal),
+            activeTabId = pinnedExternal.id,
+            immediateExternalReturnTabId = pinnedExternal.id
+        )
+        assertFalse(WorkspaceTabResolver.isImmediateExternalReturnTab(pinnedState))
+        assertFalse(pinnedState.canImmediateExternalBackExit)
+
+        val boundState = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(boundExternal),
+            activeTabId = boundExternal.id,
+            immediateExternalReturnTabId = boundExternal.id
+        )
+        assertFalse(WorkspaceTabResolver.isImmediateExternalReturnTab(boundState))
+        assertFalse(boundState.canImmediateExternalBackExit)
+
+        val startPageState = BrowserUiState(
+            spaces = spaces,
+            activeSpaceId = "space_personal",
+            tabs = listOf(startPageExternal),
+            activeTabId = startPageExternal.id,
+            immediateExternalReturnTabId = startPageExternal.id
+        )
+        assertFalse(WorkspaceTabResolver.isImmediateExternalReturnTab(startPageState))
+        assertFalse(startPageState.canImmediateExternalBackExit)
+    }
 }

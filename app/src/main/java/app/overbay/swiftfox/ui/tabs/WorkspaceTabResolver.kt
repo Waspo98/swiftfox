@@ -185,6 +185,19 @@ object WorkspaceTabResolver {
     }
 
     /**
+     * Returns true when the active tab is the freshly-opened external-link tab that should close
+     * and return straight to the calling app on system Back (once WebView history is exhausted).
+     */
+    fun isImmediateExternalReturnTab(state: BrowserUiState): Boolean {
+        val active = state.activeTab ?: return false
+        return active.openedFromExternalApp &&
+            state.immediateExternalReturnTabId == active.id &&
+            !active.isPinned &&
+            !active.isBoundWorkspaceTab &&
+            !active.isStartPage
+    }
+
+    /**
      * Resolves what pressing Back at the start of the active tab's history should do:
      * - New Tab / Start Page (`active == null || active.isStartPage`): returns `null` so system Back
      *   can ONLY close/exit Swiftfox from the New Tab page.

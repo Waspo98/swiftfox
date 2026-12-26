@@ -38,7 +38,18 @@ data class JsDialogPrompt(
     val defaultValue: String = "",
     val result: JsResult? = null,
     val promptResult: JsPromptResult? = null
-)
+) {
+    fun dismissSilently() {
+        runCatching {
+            if (kind == JsDialogKind.BEFORE_UNLOAD) {
+                result?.confirm()
+            } else {
+                promptResult?.cancel()
+                result?.cancel()
+            }
+        }
+    }
+}
 
 internal fun describeSslPrimaryError(primaryError: Int): String = when (primaryError) {
     SslError.SSL_EXPIRED -> "This site's security certificate has expired."

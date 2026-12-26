@@ -24,7 +24,8 @@ class TabSessionPool(
     private val maxHibernatedBundles: Int = DEFAULT_MAX_HIBERNATED_BUNDLES,
     private val diskStore: TabStateDiskStore? = null,
     private val ioScope: CoroutineScope? = null,
-    private val diskDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val diskDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
+    private val onProfileDeleted: ((String) -> Unit)? = null
 ) {
     private val lock = Any()
     private val warmSessions = LinkedHashMap<String, BrowserSession>(maxWarmSessions)
@@ -456,13 +457,15 @@ class TabSessionPool(
                         val loaded = diskStore.loadStateBlocking(tabId, isPrivate = false)
                         withContext(Dispatchers.Main) {
                             val isStillCurrent = synchronized(lock) {
-                                pendingDiskRestores.remove(tabId)
-                                warmSessions[tabId] === created
+                                val stillPending = pendingDiskRestores.remove(tabId)
+                                stillPending && warmSessions[tabId] === created
                             }
                             if (isStillCurrent && !created.isDestroyed && created.webView.url.isNullOrBlank()) {
                                 if (loaded != null) {
                                     beforeRestore(created)
-                                    created.restoreState(loaded)
+                                    if (!created.restoreState(loaded)) {
+                                        onDiskRestoreFailed?.invoke(created)
+                                    }
                                 } else {
                                     onDiskRestoreFailed?.invoke(created)
                                 }
@@ -530,14 +533,18 @@ class TabSessionPool(
     fun updateAllProactiveDocumentStartUserscripts(
         enabled: Boolean,
         scriptsWithStorage: List<Pair<app.overbay.swiftfox.data.db.UserscriptEntity, Map<String, String>>>,
-        userscriptBridge: app.overbay.swiftfox.features.userscripts.UserscriptBridge
+        userscriptBridge: app.overbay.swiftfox.features.userscripts.UserscriptBridge,
+        hasAnyEnabledUserscripts: Boolean = scriptsWithStorage.isNotEmpty()
     ) {
         val snapshot = synchronized(lock) { warmSessions.values.toList() }
         snapshot.forEach { session ->
-            // Skip private tabs so persisted normal-profile GM_* storage is never baked into
-            // private sessions; private tabs inject document-start scripts with merged private storage.
-            if (!enabled || session.isPrivate || scriptsWithStorage.isEmpty()) {
+            if (!enabled || !hasAnyEnabledUserscripts) {
                 session.updateProactiveDocumentStartUserscripts("", emptyList())
+            } else if (session.isPrivate) {
+                // Register only the stateless DOCUMENT_START GM shim for private tabs so normal
+                // persisted GM_* storage never leaks into private sessions.
+                val gmShim = userscriptBridge.buildShimInitScript(session.proactiveGmToken, session.proactiveGmKey)
+                session.updateProactiveDocumentStartUserscripts(gmShim, emptyList())
             } else {
                 val gmShim = userscriptBridge.buildShimInitScript(session.proactiveGmToken, session.proactiveGmKey)
                 val snippets = userscriptBridge.buildPerScriptSnippets(
@@ -728,6 +735,7 @@ class TabSessionPool(
                     }
                     if (stillNoWarm) {
                         store.deleteProfile(profileName)
+                        onProfileDeleted?.invoke(profileName)
                     }
                 }
             }

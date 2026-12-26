@@ -196,8 +196,8 @@ object SwiftfoxSyncReconciler {
             val localSettingsUpdatedAt = when {
                 baselineSettings != null && localSettingsHash != baselineSettings.contentHash ->
                     maxOf(local.settingsUpdatedAtMs, baselineSettings.updatedAt + 1L)
-                local.settingsUpdatedAtMs > 0L -> local.settingsUpdatedAtMs
                 baselineSettings != null -> baselineSettings.updatedAt
+                local.settingsUpdatedAtMs > 0L -> local.settingsUpdatedAtMs
                 localSettingsHash != defaultSettingsHash -> nowMs
                 else -> 0L
             }
@@ -213,7 +213,7 @@ object SwiftfoxSyncReconciler {
                             contentHash = localSettingsHash,
                             updatedAt = pushTs
                         )
-                        if (local.settingsUpdatedAtMs == 0L) {
+                        if (pushTs != local.settingsUpdatedAtMs) {
                             settingsTimestampToRecord = pushTs
                         }
                         pushedCount++
@@ -238,7 +238,7 @@ object SwiftfoxSyncReconciler {
                         contentHash = localSettingsHash,
                         updatedAt = localSettingsUpdatedAt
                     )
-                    if (local.settingsUpdatedAtMs == 0L) {
+                    if (localSettingsUpdatedAt != local.settingsUpdatedAtMs) {
                         settingsTimestampToRecord = localSettingsUpdatedAt
                     }
                     pushedCount++
@@ -366,8 +366,26 @@ object SwiftfoxSyncReconciler {
         )
         val filterListsToUpsert = mutableListOf<FilterListEntity>()
         val filterListIdsToDelete = mutableListOf<String>()
+        val filterOutcomes = mergeCollection(
+            SwiftfoxSyncCodec.KIND_FILTER_LIST,
+            localFilterMap,
+            baseline,
+            remoteFilterMap,
+            unsupportedFutureIds,
+            nowMs
+        )
+        // Account for remote deletions BEFORE enforcing MAX_CUSTOM_FILTER_LISTS on incoming upserts.
         var projectedCustomCount = local.filterLists.count { !it.isBuiltIn }
-        for (outcome in mergeCollection(SwiftfoxSyncCodec.KIND_FILTER_LIST, localFilterMap, baseline, remoteFilterMap, unsupportedFutureIds, nowMs)) {
+        for (outcome in filterOutcomes) {
+            outcome.pullDelete?.let { localList ->
+                if (!localList.isBuiltIn) {
+                    filterListIdsToDelete += localList.id
+                    projectedCustomCount = (projectedCustomCount - 1).coerceAtLeast(0)
+                }
+            }
+        }
+        for (outcome in filterOutcomes) {
+            var upsertApplied = true
             outcome.pullUpsert?.let { remote ->
                 val existingLocal = localFilterMap[remote.bsoId]?.value
                     ?: if (remote.isBuiltIn) local.filterLists.firstOrNull { it.id == remote.id } else null
@@ -386,7 +404,8 @@ object SwiftfoxSyncReconciler {
                     }
                     !remote.isBuiltIn && projectedCustomCount < FilterListRepository.MAX_CUSTOM_FILTER_LISTS -> {
                         val safeId = remote.id.takeIf { id ->
-                            id.startsWith("fl_custom_") && local.filterLists.none { it.id == id }
+                            SwiftfoxSyncCodec.VALID_CUSTOM_FILTER_LIST_ID_REGEX.matches(id) &&
+                                local.filterLists.none { it.id == id }
                         } ?: "fl_custom_${remote.bsoId.removePrefix("flc_").take(12)}"
                         filterListsToUpsert += FilterListEntity(
                             id = safeId,
@@ -397,17 +416,24 @@ object SwiftfoxSyncReconciler {
                         )
                         projectedCustomCount++
                     }
-                }
-            }
-            outcome.pullDelete?.let { localList ->
-                if (!localList.isBuiltIn) {
-                    filterListIdsToDelete += localList.id
-                    projectedCustomCount = (projectedCustomCount - 1).coerceAtLeast(0)
+                    else -> {
+                        upsertApplied = false
+                    }
                 }
             }
             outcome.outgoingBso?.let { outgoingBsos += it }
-            outcome.baselineItem?.let { nextBaselineItems[it.bsoId] = it }
-            if (outcome.pulled) pulledCount++
+            if (upsertApplied) {
+                outcome.baselineItem?.let { nextBaselineItems[it.bsoId] = it }
+                if (outcome.pulled) pulledCount++
+            } else {
+                // Keep any previous baseline state so the next sync does not misclassify a
+                // skipped remote filter list (cap reached or unknown built-in) as locally deleted.
+                outcome.baselineItem?.bsoId?.let { skippedBsoId ->
+                    baseline.items[skippedBsoId]?.let { prevBase ->
+                        nextBaselineItems[skippedBsoId] = prevBase
+                    }
+                }
+            }
             if (outcome.pushed) pushedCount++
         }
 
@@ -528,7 +554,16 @@ object SwiftfoxSyncReconciler {
             mergedLocalSpaces[rescued.id] = rescued to 0
             candidateDeleteSpaceIds.filterTo(spaceIdsToDelete) { it != rescued.id }
             val rescuedBsoId = SwiftfoxSyncCodec.spaceBsoId(rescued.id)
-            nextBaselineItems.remove(rescuedBsoId)
+            val remoteTombstoneTs = (decodedById[rescuedBsoId] as? SwiftfoxSyncCodec.DecodedSwiftfoxRecord.Tombstone)?.updatedAt
+            val retainedUpdatedAt = remoteTombstoneTs
+                ?: baseline.items[rescuedBsoId]?.updatedAt
+                ?: nowMs
+            nextBaselineItems[rescuedBsoId] = SwiftfoxBaselineItem(
+                bsoId = rescuedBsoId,
+                kind = SwiftfoxSyncCodec.KIND_SPACE,
+                contentHash = SwiftfoxSyncCodec.spaceContentHash(rescued, 0),
+                updatedAt = retainedUpdatedAt
+            )
             spacesMutated = true
         } else {
             spaceIdsToDelete.addAll(candidateDeleteSpaceIds)

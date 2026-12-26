@@ -354,12 +354,13 @@ internal fun BrowserViewModel.startElementZapperImpl(accentHex: String = "#E86A1
             zapper = ZapperUiState(isActive = true)
         )
     }
-    session.evaluateJavascript(
-        app.zapperController.buildStartScript(
+    session.evaluateInIsolatedWorldOrPage(
+        script = app.zapperController.buildStartScript(
             accentHex = accentHex,
             bridgeToken = session.tokens.zapperToken,
             runtimeKey = session.tokens.zapperKey
-        )
+        ),
+        isStart = true
     )
 }
 
@@ -367,7 +368,10 @@ internal fun BrowserViewModel.stopElementZapperImpl() {
     val activeId = _uiState.value.activeTabId
     if (activeId != null) {
         pool.getExisting(activeId)?.let { session ->
-            session.evaluateJavascript(app.zapperController.buildStopScript(session.tokens.zapperKey))
+            session.evaluateInIsolatedWorldOrPage(
+                script = app.zapperController.buildStopScript(session.tokens.zapperKey),
+                isStop = true
+            )
         }
     }
     _uiState.update { it.copy(zapper = ZapperUiState()) }
@@ -376,14 +380,14 @@ internal fun BrowserViewModel.stopElementZapperImpl() {
 internal fun BrowserViewModel.adjustZapperScopeImpl(delta: Int) {
     val activeId = _uiState.value.activeTabId ?: return
     pool.getExisting(activeId)?.let { session ->
-        session.evaluateJavascript(app.zapperController.buildAdjustScopeScript(delta, session.tokens.zapperKey))
+        session.evaluateInIsolatedWorldOrPage(app.zapperController.buildAdjustScopeScript(delta, session.tokens.zapperKey))
     }
 }
 
 internal fun BrowserViewModel.setZapperScopeDepthImpl(depth: Int) {
     val activeId = _uiState.value.activeTabId ?: return
     pool.getExisting(activeId)?.let { session ->
-        session.evaluateJavascript(app.zapperController.buildSetScopeScript(depth, session.tokens.zapperKey))
+        session.evaluateInIsolatedWorldOrPage(app.zapperController.buildSetScopeScript(depth, session.tokens.zapperKey))
     }
 }
 
@@ -395,7 +399,7 @@ internal fun BrowserViewModel.setZapperPreviewImpl(enabled: Boolean) {
         state.copy(zapper = state.zapper.copy(isPreviewing = enabled))
     }
     pool.getExisting(activeId)?.let { session ->
-        session.evaluateJavascript(
+        session.evaluateInIsolatedWorldOrPage(
             app.zapperController.buildSetPreviewScript(enabled, session.tokens.zapperKey)
         )
     }
@@ -404,21 +408,21 @@ internal fun BrowserViewModel.setZapperPreviewImpl(enabled: Boolean) {
 internal fun BrowserViewModel.zapSelectedElementOnceImpl() {
     val activeId = _uiState.value.activeTabId ?: return
     pool.getExisting(activeId)?.let { session ->
-        session.evaluateJavascript(app.zapperController.buildZapOnceScript(session.tokens.zapperKey))
+        session.evaluateInIsolatedWorldOrPage(app.zapperController.buildZapOnceScript(session.tokens.zapperKey))
     }
 }
 
 internal fun BrowserViewModel.undoZapperTemporaryZapImpl() {
     val activeId = _uiState.value.activeTabId ?: return
     pool.getExisting(activeId)?.let { session ->
-        session.evaluateJavascript(app.zapperController.buildUndoLastZapScript(session.tokens.zapperKey))
+        session.evaluateInIsolatedWorldOrPage(app.zapperController.buildUndoLastZapScript(session.tokens.zapperKey))
     }
 }
 
 internal fun BrowserViewModel.blockSelectedElementPermanentlyImpl() {
     val activeId = _uiState.value.activeTabId ?: return
     pool.getExisting(activeId)?.let { session ->
-        session.evaluateJavascript(app.zapperController.buildConfirmBlockPermanentScript(session.tokens.zapperKey))
+        session.evaluateInIsolatedWorldOrPage(app.zapperController.buildConfirmBlockPermanentScript(session.tokens.zapperKey))
     }
 }
 
@@ -946,11 +950,37 @@ internal fun BrowserViewModel.resolveSslErrorPromptImpl(proceedAnyway: Boolean) 
         runCatching { prompt.handler.cancel() }
         val snapshot = _uiState.value
         val active = snapshot.activeTab
-        if (active != null && snapshot.canActiveTabGoBack) {
-            goBack()
-        } else if (active != null) {
-            navigateActiveTab(OmniboxEngine.NEW_TAB_URL)
+        if (active != null && active.id == prompt.tabId) {
+            if (snapshot.canActiveTabGoBack) {
+                goBack()
+            } else {
+                navigateActiveTab(OmniboxEngine.NEW_TAB_URL)
+            }
         }
+    }
+}
+
+internal fun BrowserViewModel.cancelTabSecurityPrompts(
+    tabIds: Set<String>? = null,
+    clearAll: Boolean = false
+) {
+    val state = _uiState.value
+    val matchesTab: (String) -> Boolean = { id ->
+        clearAll || (tabIds != null && id in tabIds)
+    }
+    state.permissionPrompt?.takeIf { matchesTab(it.tabId) }?.let(::denyPromptSilently)
+    state.sslErrorPrompt?.takeIf { matchesTab(it.tabId) }?.let { runCatching { it.handler.cancel() } }
+    state.httpAuthPrompt?.takeIf { matchesTab(it.tabId) }?.let { runCatching { it.handler.cancel() } }
+    state.jsDialogPrompt?.takeIf { matchesTab(it.tabId) }?.dismissSilently()
+    _uiState.update { current ->
+        current.copy(
+            externalAppPrompt = if (current.externalAppPrompt?.let { matchesTab(it.tabId) } == true) null else current.externalAppPrompt,
+            httpsErrorPrompt = if (current.httpsErrorPrompt?.let { matchesTab(it.tabId) } == true) null else current.httpsErrorPrompt,
+            permissionPrompt = if (current.permissionPrompt?.let { matchesTab(it.tabId) } == true) null else current.permissionPrompt,
+            sslErrorPrompt = if (current.sslErrorPrompt?.let { matchesTab(it.tabId) } == true) null else current.sslErrorPrompt,
+            httpAuthPrompt = if (current.httpAuthPrompt?.let { matchesTab(it.tabId) } == true) null else current.httpAuthPrompt,
+            jsDialogPrompt = if (current.jsDialogPrompt?.let { matchesTab(it.tabId) } == true) null else current.jsDialogPrompt
+        )
     }
 }
 

@@ -31,6 +31,7 @@ import kotlinx.coroutines.withContext
 internal fun BrowserViewModel.observePersistence() {
     viewModelScope.launch {
         prefs.settingsFlow.collectLatest { newSettings ->
+            lastLoadedSettings = newSettings
             app.faviconRepository.allowExternalFaviconFallback = newSettings.allowExternalFaviconFallback
             val wasLoaded = _uiState.value.hasLoadedSettings
             val oldSettings = _uiState.value.settings
@@ -354,6 +355,9 @@ internal fun BrowserViewModel.observePersistence() {
         prefs.migrateLegacyUnfoldedDesktopDefaultIfNeeded()
         prefs.migrateLegacyConfirmExitDefaultIfNeeded()
         val currentSettings = prefs.settingsFlow.first()
+        if (lastLoadedSettings == null) {
+            lastLoadedSettings = currentSettings
+        }
         if (!currentSettings.hasClearedLegacyWebDarkOverrides) {
             val cleanupGen = siteOverrideWrites.beginWrite()
             siteOverrideWrites.runSerializedWrite(
@@ -502,9 +506,12 @@ internal fun BrowserViewModel.observePersistence() {
                 else pendingIncomingIntents.toList().also { pendingIncomingIntents.clear() }
             }
             queued.forEach { incoming ->
+                val resolvedUrl = incoming.url
+                    ?: incoming.searchQuery?.let { OmniboxEngine.resolveInput(it, lastLoadedSettings ?: currentSettings) }
+                    ?: return@forEach
                 val previousActiveId = _uiState.value.activeTab?.takeIf { !it.isPrivate }?.id
                 val created = createTab(
-                    url = incoming.url,
+                    url = resolvedUrl,
                     isPrivate = false,
                     selectImmediately = true,
                     parentTabId = if (incoming.isExternalApp) previousActiveId else null,
@@ -776,15 +783,16 @@ internal suspend fun BrowserViewModel.reconcileSyncedPinnedTabsFromDb() {
                 candidateTabs = result.mergedTabs.filter { !it.isUnloaded }
             )
         }
-        if (stateBefore.activeTabId in sessionResetIds || stateBefore.permissionPrompt?.tabId in sessionResetIds) {
-            stateBefore.permissionPrompt?.let(::denyPromptSilently)
-        }
     }
 
     val wasActiveInvalidated = stateBefore.activeTabId != null && stateBefore.activeTabId in sessionResetIds
     val activeTabIdBefore = stateBefore.activeTabId
     var resolvedNextActiveId: String? = activeTabIdBefore
     var resolvedActiveSpaceId = stateBefore.activeSpaceId
+
+    if (sessionResetIds.isNotEmpty() || wasActiveInvalidated) {
+        cancelTabSecurityPrompts(tabIds = sessionResetIds, clearAll = wasActiveInvalidated)
+    }
 
     _uiState.update { current ->
         val currentSpaceIds = current.spaces.mapTo(mutableSetOf()) { it.id }
@@ -840,9 +848,16 @@ internal suspend fun BrowserViewModel.reconcileSyncedPinnedTabsFromDb() {
             readerArticle = if (wasActiveInvalidated) null else current.readerArticle,
             isReaderLoading = if (wasActiveInvalidated) false else current.isReaderLoading,
             findInPage = if (wasActiveInvalidated) FindInPageState() else current.findInPage,
+            isShieldSheetOpen = if (wasActiveInvalidated) false else current.isShieldSheetOpen,
+            isSiteRulesOpen = if (wasActiveInvalidated) false else current.isSiteRulesOpen,
+            contextMenuHit = if (wasActiveInvalidated) null else current.contextMenuHit,
+            installSheetCandidate = if (wasActiveInvalidated) null else current.installSheetCandidate,
             externalAppPrompt = if (current.externalAppPrompt?.tabId in sessionResetIds || wasActiveInvalidated) null else current.externalAppPrompt,
             httpsErrorPrompt = if (current.httpsErrorPrompt?.tabId in sessionResetIds || wasActiveInvalidated) null else current.httpsErrorPrompt,
-            permissionPrompt = if (current.permissionPrompt?.tabId in sessionResetIds || wasActiveInvalidated) null else current.permissionPrompt
+            permissionPrompt = if (current.permissionPrompt?.tabId in sessionResetIds || wasActiveInvalidated) null else current.permissionPrompt,
+            sslErrorPrompt = if (current.sslErrorPrompt?.tabId in sessionResetIds || wasActiveInvalidated) null else current.sslErrorPrompt,
+            httpAuthPrompt = if (current.httpAuthPrompt?.tabId in sessionResetIds || wasActiveInvalidated) null else current.httpAuthPrompt,
+            jsDialogPrompt = if (current.jsDialogPrompt?.tabId in sessionResetIds || wasActiveInvalidated) null else current.jsDialogPrompt
         )
     }
 

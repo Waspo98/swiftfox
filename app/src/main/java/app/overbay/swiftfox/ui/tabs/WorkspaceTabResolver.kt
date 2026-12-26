@@ -370,18 +370,43 @@ object WorkspaceTabResolver {
                 if (prev != null) {
                     val prevHomeUrl = prev.pinnedUrl?.takeIf { it.isNotBlank() } ?: prev.url
                     val homeUrlChanged = !prevHomeUrl.equals(homeUrl, ignoreCase = false)
-                    val updated = prev.copy(
-                        spaceId = entity.spaceId,
-                        isPinned = true,
-                        title = if (homeUrlChanged || prev.isUnloaded) entity.title else prev.title,
-                        url = if (homeUrlChanged || prev.isUnloaded) homeUrl else prev.url,
-                        customTitle = displayTitle,
-                        customIcon = entity.customIcon,
-                        folderId = entity.folderId,
-                        sortOrder = entity.sortOrder,
-                        pinnedUrl = homeUrl,
-                        isUnloaded = if (homeUrlChanged) true else prev.isUnloaded
-                    )
+                    val updated = if (homeUrlChanged && !prev.isUnloaded) {
+                        prev.copy(
+                            spaceId = entity.spaceId,
+                            isPinned = true,
+                            title = entity.title,
+                            url = homeUrl,
+                            customTitle = displayTitle,
+                            customIcon = entity.customIcon,
+                            folderId = entity.folderId,
+                            sortOrder = entity.sortOrder,
+                            pinnedUrl = homeUrl,
+                            isUnloaded = true,
+                            isLoading = false,
+                            progress = 0,
+                            canGoBack = false,
+                            canGoForward = false,
+                            isPlayingMedia = false,
+                            isPlayingVideo = false,
+                            isReaderAvailable = false,
+                            darkReaderSkippedNative = false,
+                            loadError = null,
+                            sessionRevision = prev.sessionRevision + 1
+                        )
+                    } else {
+                        prev.copy(
+                            spaceId = entity.spaceId,
+                            isPinned = true,
+                            title = if (homeUrlChanged || prev.isUnloaded) entity.title else prev.title,
+                            url = if (homeUrlChanged || prev.isUnloaded) homeUrl else prev.url,
+                            customTitle = displayTitle,
+                            customIcon = entity.customIcon,
+                            folderId = entity.folderId,
+                            sortOrder = entity.sortOrder,
+                            pinnedUrl = homeUrl,
+                            isUnloaded = if (homeUrlChanged) true else prev.isUnloaded
+                        )
+                    }
                     if (homeUrlChanged && !prev.isUnloaded) {
                         updatedHomeUrlTabs += updated
                     }

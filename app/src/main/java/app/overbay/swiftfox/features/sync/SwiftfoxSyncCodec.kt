@@ -71,6 +71,12 @@ object SwiftfoxSyncCodec {
     const val KIND_PINNED_FOLDER = "pinned_folder"
     const val KIND_PINNED_TAB = "pinned_tab"
 
+    internal val VALID_FILTER_LIST_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,80}$")
+    internal val VALID_CUSTOM_FILTER_LIST_ID_REGEX = Regex("^fl_custom_[A-Za-z0-9_-]{1,64}$")
+
+    fun isZenManagedSpaceId(id: String): Boolean = id.startsWith("zen_")
+    fun isZenManagedEssentialId(id: String): Boolean = id.startsWith("zen_ess_")
+
     private const val GZIP_THRESHOLD_BYTES = 16 * 1024
     const val MAX_USERSCRIPT_BYTES = 2 * 1024 * 1024
 
@@ -268,6 +274,7 @@ object SwiftfoxSyncCodec {
             put("backgroundMediaEnabled", JsonPrimitive(settings.backgroundMediaEnabled))
             put("pictureInPictureEnabled", JsonPrimitive(settings.pictureInPictureEnabled))
             put("blockThirdPartyCookies", JsonPrimitive(settings.blockThirdPartyCookies))
+            put("allowExternalFaviconFallback", JsonPrimitive(settings.allowExternalFaviconFallback))
         }
     }
 
@@ -645,7 +652,9 @@ object SwiftfoxSyncCodec {
             pictureInPictureEnabled = boolOrNull(data["pictureInPictureEnabled"])
                 ?: defaults.pictureInPictureEnabled,
             blockThirdPartyCookies = boolOrNull(data["blockThirdPartyCookies"])
-                ?: defaults.blockThirdPartyCookies
+                ?: defaults.blockThirdPartyCookies,
+            allowExternalFaviconFallback = boolOrNull(data["allowExternalFaviconFallback"])
+                ?: defaults.allowExternalFaviconFallback
         )
         return DecodedSwiftfoxRecord.Settings(
             bsoId = bsoId,
@@ -722,7 +731,9 @@ object SwiftfoxSyncCodec {
         updatedAt: Long,
         data: JsonObject
     ): DecodedSwiftfoxRecord.FilterList? {
-        val id = stringOrNull(data["id"])?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val id = stringOrNull(data["id"])?.trim()?.takeIf {
+            it.isNotEmpty() && VALID_FILTER_LIST_ID_REGEX.matches(it)
+        } ?: return null
         val name = stringOrNull(data["name"])?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val url = stringOrNull(data["url"])?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val parsed = url.toHttpUrlOrNull() ?: return null
@@ -800,7 +811,9 @@ object SwiftfoxSyncCodec {
         updatedAt: Long,
         data: JsonObject
     ): DecodedSwiftfoxRecord.Space? {
-        val id = stringOrNull(data["id"])?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val id = stringOrNull(data["id"])?.trim()?.takeIf {
+            it.isNotEmpty() && !isZenManagedSpaceId(it)
+        } ?: return null
         val name = stringOrNull(data["name"])?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val rawIcon = stringOrNull(data["iconKey"])?.trim()
         val parsedIcon = CustomIconSpec.parse(rawIcon)
@@ -840,7 +853,9 @@ object SwiftfoxSyncCodec {
         updatedAt: Long,
         data: JsonObject
     ): DecodedSwiftfoxRecord.Essential? {
-        val id = stringOrNull(data["id"])?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val id = stringOrNull(data["id"])?.trim()?.takeIf {
+            it.isNotEmpty() && !isZenManagedEssentialId(it)
+        } ?: return null
         val url = stringOrNull(data["url"])?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val parsed = url.toHttpUrlOrNull() ?: return null
         if (parsed.scheme != "http" && parsed.scheme != "https") return null

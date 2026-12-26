@@ -415,7 +415,10 @@ internal fun BrowserViewModel.stopActiveZapperIfRunning() {
     val activeId = _uiState.value.activeTabId
     if (activeId != null) {
         pool.getExisting(activeId)?.let { session ->
-            session.evaluateJavascript(app.zapperController.buildStopScript(session.tokens.zapperKey))
+            session.evaluateInIsolatedWorldOrPage(
+                script = app.zapperController.buildStopScript(session.tokens.zapperKey),
+                isStop = true
+            )
         }
     }
     _uiState.update { it.copy(zapper = ZapperUiState()) }

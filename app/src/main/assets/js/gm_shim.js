@@ -4,15 +4,19 @@
     return;
   }
 
-  const pendingXhr = Object.create(null);
-  const ranScripts = Object.create(null);
-  let xhrSeq = 0;
-
   // Capture built-ins & native channel references at init so page JS cannot monkey-patch them
   const nativeHasOwn = Object.prototype.hasOwnProperty;
+  const nativeObjectCreate = Object.create;
+  const nativeObjectDefineProperty = Object.defineProperty;
   const nativeObjectAssign = Object.assign;
   const nativeObjectKeys = Object.keys;
   const nativeObjectFreeze = Object.freeze;
+  const nativeArrayIsArray = Array.isArray;
+  const nativePromise = Promise;
+  const nativePromiseResolve = Promise.resolve.bind(Promise);
+  const nativeSetTimeout = setTimeout;
+  const nativeString = String;
+  const nativeError = Error;
   const nativeJsonStringify = JSON.stringify;
   const nativeJsonParse = JSON.parse;
   const initialChannel = window.SwiftfoxNativeChannel;
@@ -21,10 +25,14 @@
       ? initialChannel.postMessage.bind(initialChannel)
       : null;
 
+  const pendingXhr = nativeObjectCreate(null);
+  const ranScripts = nativeObjectCreate(null);
+  let xhrSeq = 0;
+
   function postGm(action, fields) {
     let pageUrl = '';
     try {
-      pageUrl = window.location && window.location.href ? String(window.location.href) : '';
+      pageUrl = window.location && window.location.href ? nativeString(window.location.href) : '';
     } catch (_e) {}
     const payload = nativeObjectAssign(
       { channel: 'gm', token: bridgeToken, action: action, pageUrl: pageUrl },
@@ -50,7 +58,7 @@
     if (!bridgeToken || token !== bridgeToken) {
       return false;
     }
-    const k = String(runKey || '');
+    const k = nativeString(runKey || '');
     if (!k || k === '__proto__' || ranScripts[k]) {
       return false;
     }
@@ -62,12 +70,12 @@
     if (!bridgeToken || token !== bridgeToken) {
       return false;
     }
-    const k = String(runKey || '');
+    const k = nativeString(runKey || '');
     return !!(k && k !== '__proto__' && ranScripts[k]);
   }
 
   function cloneStorage(initialStorage) {
-    const storage = Object.create(null);
+    const storage = nativeObjectCreate(null);
     if (initialStorage && typeof initialStorage === 'object') {
       const keys = nativeObjectKeys(initialStorage);
       for (let i = 0; i < keys.length; i++) {
@@ -167,15 +175,15 @@
 
   function createApi(token, scriptId, meta, initialStorage, grants) {
     if (!bridgeToken || token !== bridgeToken) {
-      throw new Error('Unauthorized Swiftfox GM runtime access');
+      throw new nativeError('Unauthorized Swiftfox GM runtime access');
     }
 
-    const id = scriptId == null ? '' : String(scriptId);
+    const id = scriptId == null ? '' : nativeString(scriptId);
     const safeMeta = meta && typeof meta === 'object' ? meta : {};
     const storage = cloneStorage(initialStorage);
-    const normalizedGrants = Array.isArray(grants)
+    const normalizedGrants = nativeArrayIsArray(grants)
       ? grants.slice()
-      : (Array.isArray(safeMeta.grants) ? safeMeta.grants.slice() : []);
+      : (nativeArrayIsArray(safeMeta.grants) ? safeMeta.grants.slice() : []);
 
     const hasNoneGrant = normalizedGrants.indexOf('none') !== -1;
     const isLegacyDefaultGrants = normalizedGrants.length === 0;
@@ -201,8 +209,8 @@
         namespace: safeMeta.namespace || '',
         version: safeMeta.version || '1.0',
         description: safeMeta.description || '',
-        matches: Array.isArray(safeMeta.matches) ? safeMeta.matches.slice() : [],
-        excludes: Array.isArray(safeMeta.excludes) ? safeMeta.excludes.slice() : [],
+        matches: nativeArrayIsArray(safeMeta.matches) ? safeMeta.matches.slice() : [],
+        excludes: nativeArrayIsArray(safeMeta.excludes) ? safeMeta.excludes.slice() : [],
         'run-at': safeMeta.runAt || 'document-end',
         runAt: safeMeta.runAt || 'document-end',
         grants: normalizedGrants
@@ -212,7 +220,7 @@
     };
 
     function implAddStyle(css) {
-      const cssText = css == null ? '' : String(css);
+      const cssText = css == null ? '' : nativeString(css);
       const style = document.createElement('style');
       style.setAttribute('data-swiftfox-style', '1');
       style.textContent = cssText;
@@ -235,7 +243,7 @@
     }
 
     function implGetValue(key, defaultValue) {
-      const k = String(key);
+      const k = nativeString(key);
       if (hasOwn(storage, k) && storage[k] !== undefined) {
         return storage[k];
       }
@@ -243,7 +251,7 @@
     }
 
     function implSetValue(key, value) {
-      const k = String(key);
+      const k = nativeString(key);
       if (k === '__proto__') {
         return;
       }
@@ -266,7 +274,7 @@
     }
 
     function implDeleteValue(key) {
-      const k = String(key);
+      const k = nativeString(key);
       delete storage[k];
       postGm('deleteValue', {
         scriptId: id,
@@ -310,12 +318,12 @@
             reqHeaders['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
           }
         } else {
-          serializedData = String(opts.data);
+          serializedData = nativeString(opts.data);
         }
       }
       const payload = {
-        method: opts.method ? String(opts.method).toUpperCase() : 'GET',
-        url: opts.url ? String(opts.url) : '',
+        method: opts.method ? nativeString(opts.method).toUpperCase() : 'GET',
+        url: opts.url ? nativeString(opts.url) : '',
         headers: reqHeaders,
         data: serializedData,
         responseType: entry.responseType,
@@ -329,7 +337,7 @@
         requestJson: nativeJsonStringify(payload)
       });
       if (!sent) {
-        setTimeout(function () {
+        nativeSetTimeout(function () {
           resolveXhrInternal(
             reqId,
             'onerror',
@@ -388,36 +396,36 @@
     };
     if (canAddStyle) {
       GM.addStyle = function (css) {
-        return Promise.resolve(implAddStyle(css));
+        return nativePromiseResolve(implAddStyle(css));
       };
     }
     if (canGetValue) {
       GM.getValue = function (key, defaultValue) {
-        return Promise.resolve(implGetValue(key, defaultValue));
+        return nativePromiseResolve(implGetValue(key, defaultValue));
       };
     }
     if (canSetValue) {
       GM.setValue = function (key, value) {
         implSetValue(key, value);
-        return Promise.resolve();
+        return nativePromiseResolve();
       };
     }
     if (canDeleteValue) {
       GM.deleteValue = function (key) {
         implDeleteValue(key);
-        return Promise.resolve();
+        return nativePromiseResolve();
       };
     }
     if (canListValues) {
       GM.listValues = function () {
-        return Promise.resolve(implListValues());
+        return nativePromiseResolve(implListValues());
       };
     }
     if (canXhr) {
       GM.xmlHttpRequest = function (details) {
         const opts = details && typeof details === 'object' ? details : {};
         let handle = null;
-        const promise = new Promise(function (resolve, reject) {
+        const promise = new nativePromise(function (resolve, reject) {
           const wrapped = nativeObjectAssign({}, opts, {
             onload: function (res) {
               try {
@@ -483,7 +491,7 @@
     resolveXhr: resolveXhr
   });
   try {
-    Object.defineProperty(window, runtimeKey, {
+    nativeObjectDefineProperty(window, runtimeKey, {
       value: runtimeApi,
       writable: false,
       configurable: false,

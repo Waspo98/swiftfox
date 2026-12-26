@@ -324,9 +324,11 @@ class AdblockEngine private constructor(
         val existingFiles = if (compileZero) {
             emptyList()
         } else {
+            val listsDirCanonical = listsDir.canonicalFile
             activeLists.mapNotNull { entity ->
+                if (!VALID_FILTER_LIST_ID_REGEX.matches(entity.id)) return@mapNotNull null
                 val f = File(listsDir, "${entity.id}.txt")
-                if (f.isFile) entity to f else null
+                if (f.canonicalFile.parentFile == listsDirCanonical && f.isFile) entity to f else null
             }
         }
         val listRuleSum = existingFiles.sumOf { (entity, file) ->
@@ -562,6 +564,7 @@ class AdblockEngine private constructor(
         private const val ENGINE_META_FILE = "engine.meta"
         private const val CACHE_META_VERSION = "v3"
         private const val STARTER_ASSET_PATH = "adblock/starter_filters.txt"
+        private val VALID_FILTER_LIST_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,80}$")
         private val HEX_CHARS = "0123456789abcdef".toCharArray()
 
         fun createForTesting(rulesText: String): AdblockEngine {

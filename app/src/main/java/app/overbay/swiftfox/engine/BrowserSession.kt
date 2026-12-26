@@ -146,8 +146,7 @@ interface SessionHostCallbacks : WebNavigationCallbacks, WebChromeCallbacks {
         request.ignore()
     }
     override fun onJsDialogPrompt(prompt: JsDialogPrompt) {
-        prompt.result?.cancel()
-        prompt.promptResult?.cancel()
+        prompt.dismissSilently()
     }
     fun onDomFaviconsDiscovered(tabId: String, pageUrl: String, iconUrls: List<String>) {}
 }
@@ -171,7 +170,8 @@ class BrowserSession(
         val blobUrl: String,
         val fileName: String,
         val mimeType: String,
-        val expiresAtMs: Long
+        val expiresAtMs: Long,
+        val sourceOrigin: String = ""
     )
 
     @Volatile
@@ -228,6 +228,9 @@ class BrowserSession(
             hasGesture: Boolean
         ): Boolean = currentCallbacks.shouldOverrideMainFrameNavigation(tabId, url, isRedirect, hasGesture)
         override fun onPageStarted(tabId: String, url: String, canGoBack: Boolean, canGoForward: Boolean) {
+            abortAllActiveBlobStreams(reason = null)
+            mainFrameIsolatedReplyProxy = null
+            activeZapperInIsolatedWorld = null
             if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
                 committedOverrideSnapshot = currentOverrideSnapshot()
             }
@@ -254,8 +257,12 @@ class BrowserSession(
             currentCallbacks.onHttpsOnlyFailure(prompt)
         override fun onMainFrameLoadError(tabId: String, url: String, errorCode: Int, description: String) =
             currentCallbacks.onMainFrameLoadError(tabId, url, errorCode, description)
-        override fun onRenderProcessGone(tabId: String, didCrash: Boolean) =
+        override fun onRenderProcessGone(tabId: String, didCrash: Boolean) {
+            abortAllActiveBlobStreams(reason = null)
+            mainFrameIsolatedReplyProxy = null
+            activeZapperInIsolatedWorld = null
             currentCallbacks.onRenderProcessGone(tabId, didCrash)
+        }
         override fun onProgressChanged(tabId: String, progress: Int) =
             currentCallbacks.onProgressChanged(tabId, progress)
         override fun onTitleChanged(tabId: String, title: String) =
@@ -404,6 +411,8 @@ class BrowserSession(
     private val proactiveUserscriptHandlers = mutableListOf<ScriptHandler>()
     private val isolatedWorld: JavaScriptExecutionWorld? = IsolatedWorldBridge.createWorldOrNull(webView)
     private var mainFrameIsolatedReplyProxy: JavaScriptReplyProxy? = null
+    @Volatile
+    private var activeZapperInIsolatedWorld: Boolean? = null
     private var subframeDarkInjectorRef: DarkReaderInjector? = null
     private var touchScrollGateHandler: ScriptHandler? = null
     private var isolatedMediaHandler: ScriptHandler? = null
@@ -431,6 +440,8 @@ class BrowserSession(
         var bytesWritten: Long = 0L
         @Volatile
         var closed: Boolean = false
+        @Volatile
+        var idleTimeoutRunnable: Runnable? = null
     }
 
     @Volatile
@@ -785,6 +796,7 @@ class BrowserSession(
                 }
             }
             "domFavicons" -> if (isMainFrame) {
+                mainFrameIsolatedReplyProxy = replyProxy
                 val pageUrl = obj.optString("pageUrl", "")
                 val arr = obj.optJSONArray("urls") ?: return
                 val urls = buildList(arr.length()) {
@@ -795,6 +807,15 @@ class BrowserSession(
                 }
                 if (pageUrl.isNotBlank() && urls.isNotEmpty()) {
                     callbackProxy.onDomFaviconsDiscovered(tabId, pageUrl, urls)
+                }
+            }
+            "zapper" -> if (isMainFrame && activeZapperInIsolatedWorld == true) {
+                val payload = obj.optString("json", "")
+                when (obj.optString("event")) {
+                    "onSelectionChanged" -> callbackProxy.onZapperSelectionChanged(tabId, payload)
+                    "onTemporaryZap" -> callbackProxy.onZapperTemporaryZap(tabId, payload)
+                    "onUndoTemporaryZap" -> callbackProxy.onZapperUndoTemporaryZap(tabId, payload)
+                    "onPermanentRule" -> callbackProxy.onZapperPermanentRule(tabId, payload)
                 }
             }
         }
@@ -845,7 +866,8 @@ class BrowserSession(
                 val nonce = obj.optString("nonce")
                 val pending = if (nonce.isNotEmpty()) pendingBlobDownloads.remove(nonce) else null
                 if (pending == null || System.currentTimeMillis() > pending.expiresAtMs) return
-                startBinaryBlobPortTransfer(nonce, pending)
+                val originToSend = msgOrigin ?: pending.sourceOrigin
+                startBinaryBlobPortTransfer(nonce, pending.copy(sourceOrigin = originToSend))
             }
 
             "blob" -> {
@@ -880,6 +902,8 @@ class BrowserSession(
             }
 
             "zapper" -> {
+                // Accept main-world zapper messages only when zapper explicitly fell back to page world.
+                if (activeZapperInIsolatedWorld != false) return
                 if (token.isEmpty() || token != curTokens.zapperToken) return
                 val payload = obj.optString("json", "")
                 when (obj.optString("event")) {
@@ -967,6 +991,10 @@ class BrowserSession(
 
     private fun startBinaryBlobPortTransfer(nonce: String, pending: PendingBlobDownload) {
         if (isDestroyed) return
+        if (activeBlobStreams.size >= MAX_CONCURRENT_BLOB_STREAMS) {
+            callbackProxy.onBlobDownloadFailed(tabId, "Too many concurrent blob downloads")
+            return
+        }
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.CREATE_WEB_MESSAGE_CHANNEL) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
         ) {
@@ -1003,11 +1031,22 @@ class BrowserSession(
             output = output,
             nativePort = nativePort
         )
+        val timeoutRunnable = Runnable {
+            blobIoExecutor.execute {
+                abortBlobStream(nonce, stream, "Blob download timed out")
+            }
+        }
+        stream.idleTimeoutRunnable = timeoutRunnable
         activeBlobStreams[nonce] = stream
+        mainHandler.postDelayed(timeoutRunnable, BLOB_STREAM_IDLE_TIMEOUT_MS)
 
         nativePort.setWebMessageCallback(object : WebMessagePortCompat.WebMessageCallbackCompat() {
             override fun onMessage(port: WebMessagePortCompat, message: WebMessageCompat?) {
                 if (message == null || stream.closed || isDestroyed) return
+                stream.idleTimeoutRunnable?.let { r ->
+                    mainHandler.removeCallbacks(r)
+                    mainHandler.postDelayed(r, BLOB_STREAM_IDLE_TIMEOUT_MS)
+                }
                 when (message.type) {
                     WebMessageCompat.TYPE_ARRAY_BUFFER -> {
                         val chunk = message.arrayBuffer
@@ -1037,6 +1076,8 @@ class BrowserSession(
                                 }
                             }
                             text == "done" -> {
+                                stream.idleTimeoutRunnable?.let(mainHandler::removeCallbacks)
+                                stream.idleTimeoutRunnable = null
                                 blobIoExecutor.execute {
                                     if (stream.closed) return@execute
                                     stream.closed = true
@@ -1077,11 +1118,14 @@ class BrowserSession(
             }
         })
 
+        val targetOrigin = pending.sourceOrigin
+            .takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            ?: "*"
         runCatching {
             WebViewCompat.postWebMessage(
                 webView,
                 WebMessageCompat("swiftfox-blob:$nonce", arrayOf(jsPort)),
-                Uri.parse("*")
+                Uri.parse(targetOrigin)
             )
         }.onFailure {
             blobIoExecutor.execute {
@@ -1094,12 +1138,36 @@ class BrowserSession(
         if (stream.closed) return
         stream.closed = true
         activeBlobStreams.remove(nonce)
+        stream.idleTimeoutRunnable?.let(mainHandler::removeCallbacks)
+        stream.idleTimeoutRunnable = null
         runCatching { stream.output.close() }
         runCatching { stream.tempFile.delete() }
         mainHandler.post {
             runCatching { stream.nativePort.close() }
             if (message != null && !isDestroyed) {
                 callbackProxy.onBlobDownloadFailed(tabId, message)
+            }
+        }
+    }
+
+    private fun abortAllActiveBlobStreams(reason: String?) {
+        pendingBlobDownloads.clear()
+        val streamsToClose = activeBlobStreams.entries.toList()
+        if (streamsToClose.isEmpty()) return
+        activeBlobStreams.clear()
+        streamsToClose.forEach { (_, stream) ->
+            stream.closed = true
+            stream.idleTimeoutRunnable?.let(mainHandler::removeCallbacks)
+            stream.idleTimeoutRunnable = null
+            runCatching { stream.nativePort.close() }
+            runCatching {
+                blobIoExecutor.execute {
+                    runCatching { stream.output.close() }
+                    runCatching { stream.tempFile.delete() }
+                }
+            }
+            if (reason != null && !isDestroyed) {
+                callbackProxy.onBlobDownloadFailed(tabId, reason)
             }
         }
     }
@@ -1570,6 +1638,47 @@ class BrowserSession(
         }
     }
 
+    fun evaluateInIsolatedWorldOrPage(
+        script: String,
+        isStart: Boolean = false,
+        isStop: Boolean = false
+    ) {
+        if (isDestroyed || script.isBlank()) {
+            if (isStop) activeZapperInIsolatedWorld = null
+            return
+        }
+        val proxy = mainFrameIsolatedReplyProxy
+        if (isStart) {
+            val dispatchedIsolated = if (proxy != null && isolatedWorld != null) {
+                runCatching {
+                    proxy.executeJavaScript(script, NO_OP_JS_RECEIVER)
+                    true
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+            if (dispatchedIsolated) {
+                activeZapperInIsolatedWorld = true
+            } else {
+                activeZapperInIsolatedWorld = false
+                webView.evaluateJavascript(script, null)
+            }
+            return
+        }
+        when (activeZapperInIsolatedWorld) {
+            true -> {
+                if (proxy != null && isolatedWorld != null) {
+                    runCatching { proxy.executeJavaScript(script, NO_OP_JS_RECEIVER) }
+                }
+            }
+            false -> webView.evaluateJavascript(script, null)
+            null -> Unit
+        }
+        if (isStop) {
+            activeZapperInIsolatedWorld = null
+        }
+    }
+
     fun loadUrl(url: String) {
         if (!isDestroyed) webView.loadUrl(url)
     }
@@ -1616,7 +1725,12 @@ class BrowserSession(
         if (isDestroyed) return
         if (!pause) {
             // Wake background-paused WebViews so Chromium executes e.play() and media timers run
-            resumeIfActive()
+            // without clearing isBackgrounded so subsequent notification pauses can sleep again.
+            setRendererPriority(important = true)
+            if (isPausedForBackground) {
+                isPausedForBackground = false
+                runCatching { webView.onResume() }
+            }
         }
         val proxy = mainFrameIsolatedReplyProxy
         if (proxy != null && isolatedWorld != null) {
@@ -1648,17 +1762,19 @@ class BrowserSession(
         webView.saveState(bundle)
     }
 
-    fun restoreState(bundle: Bundle) {
-        if (!isDestroyed) {
-            webView.restoreState(bundle)
-            val restoredUrl = webView.url.orEmpty()
-            if (committedOverrideSnapshot == null &&
-                (restoredUrl.startsWith("http://", ignoreCase = true) ||
-                    restoredUrl.startsWith("https://", ignoreCase = true))
-            ) {
-                committedOverrideSnapshot = currentOverrideSnapshot()
-            }
+    fun restoreState(bundle: Bundle): Boolean {
+        if (isDestroyed) return false
+        val restored = runCatching { webView.restoreState(bundle) }.getOrNull()
+        val ok = restored != null && restored.size > 0
+        val restoredUrl = webView.url.orEmpty()
+        if (ok &&
+            committedOverrideSnapshot == null &&
+            (restoredUrl.startsWith("http://", ignoreCase = true) ||
+                restoredUrl.startsWith("https://", ignoreCase = true))
+        ) {
+            committedOverrideSnapshot = currentOverrideSnapshot()
         }
+        return ok
     }
 
     fun captureThumbnailAsync(
@@ -1746,6 +1862,7 @@ class BrowserSession(
         proactiveUserscriptHandlers.forEach { runCatching { it.remove() } }
         proactiveUserscriptHandlers.clear()
         mainFrameIsolatedReplyProxy = null
+        activeZapperInIsolatedWorld = null
         subframeDarkInjectorRef = null
         IsolatedWorldBridge.removeIsolatedMessageListener(webView, isolatedWorld)
         webViewClient.cancelPendingPrompts()
@@ -1758,6 +1875,8 @@ class BrowserSession(
         activeBlobStreams.clear()
         streamsToClose.forEach { (_, stream) ->
             stream.closed = true
+            stream.idleTimeoutRunnable?.let(mainHandler::removeCallbacks)
+            stream.idleTimeoutRunnable = null
             runCatching { stream.nativePort.close() }
             blobIoExecutor.execute {
                 runCatching { stream.output.close() }
@@ -1797,6 +1916,8 @@ class BrowserSession(
         private const val NATIVE_CHANNEL_NAME = "SwiftfoxNativeChannel"
         private const val MAX_BLOB_BYTES = 25 * 1024 * 1024
         private const val MAX_STREAMED_BLOB_BYTES = 512L * 1024L * 1024L
+        private const val MAX_CONCURRENT_BLOB_STREAMS = 4
+        private const val BLOB_STREAM_IDLE_TIMEOUT_MS = 60_000L
         private const val MAX_BLOB_BASE64_CHARS = 36_000_000
         private const val LARGE_BRIDGE_MESSAGE_CHARS = 65_536
         private const val BLOB_PENDING_TTL_MS = 60_000L
@@ -1850,18 +1971,18 @@ class BrowserSession(
                 else -> false
             }
             if (!originAllowed) return null
-            val cleanReported = reportedPageUrl.trim()
-            if (cleanReported.isNotEmpty() && ScriptInjector.extractOrigin(cleanReported) == msgOrigin) {
-                return cleanReported
+            // Never trust JS-reported pageUrl for same-origin path authorization; prefer native URLs.
+            if (ScriptInjector.extractOrigin(liveWebViewUrl) == msgOrigin && liveWebViewUrl.isNotBlank()) {
+                return liveWebViewUrl
             }
             if (committedOrigin == msgOrigin && committedUrl.isNotBlank()) {
                 return committedUrl
             }
-            if (ScriptInjector.extractOrigin(lastRequestedUrl) == msgOrigin && lastRequestedUrl.isNotBlank()) {
+            if (isProactiveRuntime &&
+                ScriptInjector.extractOrigin(lastRequestedUrl) == msgOrigin &&
+                lastRequestedUrl.isNotBlank()
+            ) {
                 return lastRequestedUrl
-            }
-            if (ScriptInjector.extractOrigin(liveWebViewUrl) == msgOrigin && liveWebViewUrl.isNotBlank()) {
-                return liveWebViewUrl
             }
             return null
         }
@@ -2214,7 +2335,10 @@ internal object NoOpSessionHostCallbacks : SessionHostCallbacks {
         filePathCallback: ValueCallback<Array<android.net.Uri>>,
         chooserIntent: android.content.Intent
     ): Boolean = false
-    override fun onPermissionRequested(tabId: String, prompt: SitePermissionPrompt) = Unit
+    override fun onPermissionRequested(tabId: String, prompt: SitePermissionPrompt) {
+        runCatching { prompt.webRequest?.deny() }
+        runCatching { prompt.geoCallback?.invoke(prompt.geoOrigin, false, false) }
+    }
     override fun onPermissionRequestCanceled(
         tabId: String,
         webRequest: PermissionRequest?,

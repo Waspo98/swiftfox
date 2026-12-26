@@ -86,13 +86,14 @@ object LauncherIconManager {
         if (targetAlreadyEnabled && othersDisabled) return
 
         // Enable target first so the package never has zero active launcher aliases mid-switch.
-        runCatching {
+        val enabledTarget = runCatching {
             pm.setComponentEnabledSetting(
                 ComponentName(pkg, targetAlias),
                 PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                 PackageManager.DONT_KILL_APP
             )
-        }
+        }.isSuccess
+        if (!enabledTarget) return
 
         for (alias in ALL_ALIAS_NAMES) {
             if (alias == targetAlias) continue

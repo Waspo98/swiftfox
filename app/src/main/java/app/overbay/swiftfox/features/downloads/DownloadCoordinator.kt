@@ -29,6 +29,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -305,11 +306,9 @@ class DownloadCoordinator(
                     reqBuilder.header("Cookie", safeCookies)
                 }
             }
-            if (!refererUrl.isNullOrBlank()) {
-                val safeReferer = sanitizeHeaderValue(refererUrl)
-                if (safeReferer.isNotEmpty()) {
-                    reqBuilder.header("Referer", safeReferer)
-                }
+            val hopReferer = resolveHopReferer(refererUrl, currentUrl)
+            if (!hopReferer.isNullOrBlank()) {
+                reqBuilder.header("Referer", hopReferer)
             }
             val call = noRedirectClient.newCall(reqBuilder.build())
             val cancelHandle = coroutineContext[Job]?.invokeOnCompletion {
@@ -783,6 +782,25 @@ class DownloadCoordinator(
         )
         private val UNESCAPED_QUOTE_REGEX = Regex("""\\(.)""")
         private val UNSAFE_FILENAME_CHARS_REGEX = Regex("""[\u0000-\u001F\u007F:*?"<>|]""")
+
+        internal fun resolveHopReferer(refererUrl: String?, currentUrl: HttpUrl): String? {
+            if (refererUrl.isNullOrBlank()) return null
+            val ref = refererUrl.toHttpUrlOrNull() ?: return null
+            // Drop Referer on HTTPS -> HTTP downgrade
+            if (ref.scheme.equals("https", ignoreCase = true) &&
+                currentUrl.scheme.equals("http", ignoreCase = true)
+            ) {
+                return null
+            }
+            val sameOrigin = ref.scheme.equals(currentUrl.scheme, ignoreCase = true) &&
+                ref.host.equals(currentUrl.host, ignoreCase = true) &&
+                ref.port == currentUrl.port
+            if (sameOrigin) {
+                return sanitizeHeaderValue(refererUrl).ifEmpty { null }
+            }
+            val portSuffix = if (ref.port != HttpUrl.defaultPort(ref.scheme)) ":${ref.port}" else ""
+            return sanitizeHeaderValue("${ref.scheme}://${ref.host}$portSuffix/").ifEmpty { null }
+        }
 
         internal fun sanitizeHeaderValue(raw: String): String =
             raw.trim().filter { ch -> ch == '\t' || ch in '\u0020'..'\u007E' }

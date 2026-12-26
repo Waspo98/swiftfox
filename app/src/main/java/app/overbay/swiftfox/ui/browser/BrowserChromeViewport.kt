@@ -257,6 +257,7 @@ internal class ToolbarCollapseBridge(
             cancelFlingWork()
         }
         if (activeWebContainer === webContainer) {
+            isUserDragging = false
             cancelFlingWork()
             activeWebContainer = null
         }

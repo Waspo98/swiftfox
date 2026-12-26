@@ -1048,7 +1048,7 @@ object ScriptInjector {
         documentStartSnippets: List<String>
     ): List<ScriptHandler> {
         previousHandlers.forEach { runCatching { it.remove() } }
-        if (documentStartSnippets.isEmpty() ||
+        if ((gmShimInitJs.isBlank() && documentStartSnippets.isEmpty()) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         ) {
             return emptyList()
@@ -1192,6 +1192,8 @@ object ScriptInjector {
         docStartUserscripts: List<Pair<UserscriptEntity, Map<String, String>>>,
         userscriptBridge: UserscriptBridge,
         skipIfClaimedRuntime: Pair<String, String>? = null,
+        gmTokenOverride: String? = null,
+        gmKeyOverride: String? = null,
         isDestroyed: () -> Boolean = { false }
     ) {
         if (isDestroyed()) return
@@ -1209,16 +1211,18 @@ object ScriptInjector {
         }
 
         if (docStartUserscripts.isNotEmpty()) {
-            val shimJs = userscriptBridge.buildShimInitScript(tokens.gmToken, tokens.gmKey)
+            val effectiveGmToken = gmTokenOverride?.takeIf { it.isNotBlank() } ?: tokens.gmToken
+            val effectiveGmKey = gmKeyOverride?.takeIf { it.isNotBlank() } ?: tokens.gmKey
+            val shimJs = userscriptBridge.buildShimInitScript(effectiveGmToken, effectiveGmKey)
             if (shimJs.isNotBlank()) {
                 webView.evaluateJavascript(shimJs, null)
             }
             userscriptBridge.buildPerScriptSnippets(
                 scriptsWithStorage = docStartUserscripts,
                 runAt = UserscriptRunAt.DOCUMENT_START,
-                bridgeToken = tokens.gmToken,
-                runtimeKey = tokens.gmKey,
-                skipIfClaimedRuntime = skipIfClaimedRuntime
+                bridgeToken = effectiveGmToken,
+                runtimeKey = effectiveGmKey,
+                skipIfClaimedRuntime = skipIfClaimedRuntime?.takeIf { it.first != effectiveGmKey }
             ).forEach { snippet ->
                 webView.evaluateJavascript(snippet, null)
             }
@@ -1235,6 +1239,8 @@ object ScriptInjector {
         docEndUserscripts: List<Pair<UserscriptEntity, Map<String, String>>>,
         docIdleUserscripts: List<Pair<UserscriptEntity, Map<String, String>>>,
         userscriptBridge: UserscriptBridge,
+        gmTokenOverride: String? = null,
+        gmKeyOverride: String? = null,
         isDestroyed: () -> Boolean = { false }
     ) {
         if (isDestroyed()) return
@@ -1255,8 +1261,10 @@ object ScriptInjector {
         }
 
         val hasAnyUserscripts = docEndUserscripts.isNotEmpty() || docIdleUserscripts.isNotEmpty()
+        val effectiveGmToken = gmTokenOverride?.takeIf { it.isNotBlank() } ?: tokens.gmToken
+        val effectiveGmKey = gmKeyOverride?.takeIf { it.isNotBlank() } ?: tokens.gmKey
         if (hasAnyUserscripts) {
-            val shimJs = userscriptBridge.buildShimInitScript(tokens.gmToken, tokens.gmKey)
+            val shimJs = userscriptBridge.buildShimInitScript(effectiveGmToken, effectiveGmKey)
             if (shimJs.isNotBlank()) {
                 webView.evaluateJavascript(shimJs, null)
             }
@@ -1265,8 +1273,8 @@ object ScriptInjector {
             userscriptBridge.buildPerScriptSnippets(
                 scriptsWithStorage = docEndUserscripts,
                 runAt = UserscriptRunAt.DOCUMENT_END,
-                bridgeToken = tokens.gmToken,
-                runtimeKey = tokens.gmKey
+                bridgeToken = effectiveGmToken,
+                runtimeKey = effectiveGmKey
             ).forEach { snippet ->
                 webView.evaluateJavascript(snippet, null)
             }
@@ -1275,8 +1283,8 @@ object ScriptInjector {
             userscriptBridge.buildPerScriptSnippets(
                 scriptsWithStorage = docIdleUserscripts,
                 runAt = UserscriptRunAt.DOCUMENT_IDLE,
-                bridgeToken = tokens.gmToken,
-                runtimeKey = tokens.gmKey
+                bridgeToken = effectiveGmToken,
+                runtimeKey = effectiveGmKey
             ).forEach { snippet ->
                 webView.evaluateJavascript(snippet, null)
             }

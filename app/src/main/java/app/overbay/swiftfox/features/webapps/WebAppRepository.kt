@@ -1,13 +1,16 @@
 package app.overbay.swiftfox.features.webapps
 
 import android.content.Context
-import android.webkit.CookieManager
 import app.overbay.swiftfox.data.db.WebAppDao
 import app.overbay.swiftfox.data.db.WebAppEntity
+import app.overbay.swiftfox.engine.BrowserSession
 import app.overbay.swiftfox.features.omnibox.OmniboxEngine
+import app.overbay.swiftfox.features.sharing.SafeHttpFetchHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.UUID
@@ -34,10 +37,12 @@ class WebAppRepository(
 
     suspend fun resolveInstallCandidate(
         meta: PageWebAppMetadata,
-        hasBeforeInstallPrompt: Boolean = false
+        hasBeforeInstallPrompt: Boolean = false,
+        profileName: String = BrowserSession.DEFAULT_PROFILE_NAME,
+        isPrivate: Boolean = false
     ): PageInstallCandidate {
         val manifestJson = meta.inlineManifestJson ?: meta.manifestUrl?.let { url ->
-            fetchManifestText(url, meta.pageUrl)
+            fetchManifestText(url, meta.pageUrl, profileName = profileName, isPrivate = isPrivate)
         }
         val parsed = if (!manifestJson.isNullOrBlank()) {
             WebAppManifestParser.parseManifest(
@@ -66,7 +71,9 @@ class WebAppRepository(
         showSlimHeader: Boolean,
         drawBehindStatusBar: Boolean = false,
         customIconSpec: String?,
-        pinToHomeScreen: Boolean = true
+        pinToHomeScreen: Boolean = true,
+        profileName: String = BrowserSession.DEFAULT_PROFILE_NAME,
+        isPrivate: Boolean = false
     ): Result<Pair<WebAppEntity, Boolean>> = runCatching {
         val existing = candidate.existingInstalledAppId?.let { webAppDao.getById(it) }
             ?: webAppDao.findByStartUrl(candidate.startUrl)
@@ -88,7 +95,9 @@ class WebAppRepository(
             pageUrl = candidate.startUrl,
             customIconSpec = customIconSpec,
             fallbackLabel = cleanName,
-            backgroundColorHex = candidate.backgroundColorHex ?: candidate.themeColorHex
+            backgroundColorHex = candidate.backgroundColorHex ?: candidate.themeColorHex,
+            profileName = profileName,
+            isPrivate = isPrivate
         )
         val savedIconPath = if (customIconSpec.isNullOrBlank()) {
             iconHelper.saveAppIconBitmap(id, resolvedBitmap) ?: existing?.iconPath
@@ -196,30 +205,64 @@ class WebAppRepository(
         }
     }
 
-    private suspend fun fetchManifestText(manifestUrl: String, pageUrl: String): String? =
+    private suspend fun fetchManifestText(
+        manifestUrl: String,
+        pageUrl: String,
+        profileName: String = BrowserSession.DEFAULT_PROFILE_NAME,
+        isPrivate: Boolean = false
+    ): String? =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val cookie = runCatching {
-                    CookieManager.getInstance().getCookie(manifestUrl)
-                        ?: CookieManager.getInstance().getCookie(pageUrl)
-                }.getOrNull()
-                val req = Request.Builder()
-                    .url(manifestUrl)
-                    .header("Accept", "application/manifest+json, application/json;q=0.9, */*;q=0.8")
-                    .apply {
-                        if (!cookie.isNullOrBlank()) {
-                            header("Cookie", cookie)
-                        }
+            try {
+                var currentUrl = manifestUrl.toHttpUrlOrNull() ?: return@withContext null
+                if (currentUrl.scheme != "http" && currentUrl.scheme != "https") return@withContext null
+                val sourceHost = OmniboxEngine.extractHost(pageUrl)
+                val sourceIsPublic = sourceHost.isNotBlank() && !OmniboxEngine.isLocalHostOrLan(sourceHost)
+                val client = SafeHttpFetchHelper.buildGuardedNoRedirectClient(
+                    baseClient = httpClientProvider(),
+                    blockLocalDns = sourceIsPublic
+                )
+                var hops = 0
+                while (hops <= 5) {
+                    if (SafeHttpFetchHelper.isBlockedPublicToLocalTarget(currentUrl, sourceIsPublic)) {
+                        return@withContext null
                     }
-                    .build()
-                httpClientProvider().newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@runCatching null
-                    val body = resp.body
-                    val bytes = body.bytes()
-                    if (bytes.isEmpty() || bytes.size > MAX_MANIFEST_BYTES) return@runCatching null
-                    bytes.toString(Charsets.UTF_8)
+                    val cookie = if (!isPrivate && SafeHttpFetchHelper.isSameOrigin(currentUrl.toString(), pageUrl)) {
+                        SafeHttpFetchHelper.cookiesForProfileOnMain(currentUrl.toString(), profileName, isPrivate)
+                    } else {
+                        null
+                    }
+                    val req = Request.Builder()
+                        .url(currentUrl)
+                        .header("Accept", "application/manifest+json, application/json;q=0.9, */*;q=0.8")
+                        .apply {
+                            if (!cookie.isNullOrBlank()) {
+                                header("Cookie", cookie)
+                            }
+                        }
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isRedirect) {
+                            val location = resp.header("Location") ?: return@withContext null
+                            val nextUrl = currentUrl.resolve(location) ?: return@withContext null
+                            if (nextUrl.scheme != "http" && nextUrl.scheme != "https") return@withContext null
+                            currentUrl = nextUrl
+                            hops++
+                            return@use
+                        }
+                        if (!resp.isSuccessful) return@withContext null
+                        val body = resp.body
+                        val bytes = body.byteStream().use { stream ->
+                            SafeHttpFetchHelper.readBoundedBytes(stream, MAX_MANIFEST_BYTES, body.contentLength())
+                        } ?: return@withContext null
+                        return@withContext bytes.toString(Charsets.UTF_8)
+                    }
                 }
-            }.getOrNull()
+                null
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
         }
 
     companion object {

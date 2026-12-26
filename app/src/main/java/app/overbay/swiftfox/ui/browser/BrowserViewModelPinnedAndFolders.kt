@@ -102,9 +102,6 @@ internal fun BrowserViewModel.closePinnedOrBoundTab(tabId: String, showClosedSna
     if (activeMediaTabId == tabId || target.isPlayingMedia) {
         handoffOrStopMediaService(tabId, candidateTabs = updatedTabs.filter { !it.isUnloaded })
     }
-    if (state.permissionPrompt?.tabId == tabId || wasActive) {
-        state.permissionPrompt?.let(::denyPromptSilently)
-    }
 
     val fallbackSpaceId = state.activeSpaceId
     val nextActiveId = if (wasActive) {
@@ -124,6 +121,7 @@ internal fun BrowserViewModel.closePinnedOrBoundTab(tabId: String, showClosedSna
     }
 
     val prevAutoClearedIcons = if (showClosedSnackbar) _uiState.value.recentlyAutoClearedTabs?.allCustomIcons.orEmpty() else emptyList()
+    cancelTabSecurityPrompts(tabIds = setOf(tabId), clearAll = wasActive)
     _uiState.update { current ->
         current.copy(
             tabs = updatedTabs,
@@ -138,9 +136,16 @@ internal fun BrowserViewModel.closePinnedOrBoundTab(tabId: String, showClosedSna
             readerArticle = if (wasActive) null else current.readerArticle,
             isReaderLoading = if (wasActive) false else current.isReaderLoading,
             findInPage = if (wasActive) FindInPageState() else current.findInPage,
+            isShieldSheetOpen = if (wasActive) false else current.isShieldSheetOpen,
+            isSiteRulesOpen = if (wasActive) false else current.isSiteRulesOpen,
+            contextMenuHit = if (wasActive) null else current.contextMenuHit,
+            installSheetCandidate = if (wasActive) null else current.installSheetCandidate,
             externalAppPrompt = if (current.externalAppPrompt?.tabId == tabId || wasActive) null else current.externalAppPrompt,
             httpsErrorPrompt = if (current.httpsErrorPrompt?.tabId == tabId || wasActive) null else current.httpsErrorPrompt,
-            permissionPrompt = if (current.permissionPrompt?.tabId == tabId || wasActive) null else current.permissionPrompt
+            permissionPrompt = if (current.permissionPrompt?.tabId == tabId || wasActive) null else current.permissionPrompt,
+            sslErrorPrompt = if (current.sslErrorPrompt?.tabId == tabId || wasActive) null else current.sslErrorPrompt,
+            httpAuthPrompt = if (current.httpAuthPrompt?.tabId == tabId || wasActive) null else current.httpAuthPrompt,
+            jsDialogPrompt = if (current.jsDialogPrompt?.tabId == tabId || wasActive) null else current.jsDialogPrompt
         )
     }
 
@@ -187,9 +192,6 @@ internal fun BrowserViewModel.pruneOrphanedBoundTabs(orphanedTabIds: List<String
     if (activeMediaTabId in orphanSet) {
         handoffOrStopMediaService(activeMediaTabId ?: "", candidateTabs = remaining.filter { !it.isUnloaded })
     }
-    if (wasActiveRemoved || state.permissionPrompt?.tabId in orphanSet) {
-        state.permissionPrompt?.let(::denyPromptSilently)
-    }
     val nextActiveId = if (wasActiveRemoved) {
         WorkspaceTabResolver.resolveFallbackTabId(
             remainingTabs = remaining,
@@ -199,6 +201,7 @@ internal fun BrowserViewModel.pruneOrphanedBoundTabs(orphanedTabIds: List<String
     } else {
         state.activeTabId
     }
+    cancelTabSecurityPrompts(tabIds = orphanSet, clearAll = wasActiveRemoved)
     _uiState.update { current ->
         current.copy(
             tabs = remaining,
@@ -209,9 +212,16 @@ internal fun BrowserViewModel.pruneOrphanedBoundTabs(orphanedTabIds: List<String
             readerArticle = if (wasActiveRemoved) null else current.readerArticle,
             isReaderLoading = if (wasActiveRemoved) false else current.isReaderLoading,
             findInPage = if (wasActiveRemoved) FindInPageState() else current.findInPage,
+            isShieldSheetOpen = if (wasActiveRemoved) false else current.isShieldSheetOpen,
+            isSiteRulesOpen = if (wasActiveRemoved) false else current.isSiteRulesOpen,
+            contextMenuHit = if (wasActiveRemoved) null else current.contextMenuHit,
+            installSheetCandidate = if (wasActiveRemoved) null else current.installSheetCandidate,
             externalAppPrompt = if (current.externalAppPrompt?.tabId in orphanSet || wasActiveRemoved) null else current.externalAppPrompt,
             httpsErrorPrompt = if (current.httpsErrorPrompt?.tabId in orphanSet || wasActiveRemoved) null else current.httpsErrorPrompt,
-            permissionPrompt = if (current.permissionPrompt?.tabId in orphanSet || wasActiveRemoved) null else current.permissionPrompt
+            permissionPrompt = if (current.permissionPrompt?.tabId in orphanSet || wasActiveRemoved) null else current.permissionPrompt,
+            sslErrorPrompt = if (current.sslErrorPrompt?.tabId in orphanSet || wasActiveRemoved) null else current.sslErrorPrompt,
+            httpAuthPrompt = if (current.httpAuthPrompt?.tabId in orphanSet || wasActiveRemoved) null else current.httpAuthPrompt,
+            jsDialogPrompt = if (current.jsDialogPrompt?.tabId in orphanSet || wasActiveRemoved) null else current.jsDialogPrompt
         )
     }
     viewModelScope.launch {
@@ -531,9 +541,6 @@ internal fun BrowserViewModel.deletePinnedFolderImpl(folderId: String, deleteCon
                 candidateTabs = result.updatedTabs.filter { !it.isUnloaded }
             )
         }
-        if (wasActiveRemoved || state.permissionPrompt?.tabId in removedIds) {
-            state.permissionPrompt?.let(::denyPromptSilently)
-        }
     }
 
     val nextActiveId = if (wasActiveRemoved) {
@@ -546,6 +553,7 @@ internal fun BrowserViewModel.deletePinnedFolderImpl(folderId: String, deleteCon
         state.activeTabId
     }
 
+    cancelTabSecurityPrompts(tabIds = removedIds, clearAll = wasActiveRemoved)
     _uiState.update { current ->
         current.copy(
             pinnedFolders = result.updatedFolders,
@@ -557,9 +565,16 @@ internal fun BrowserViewModel.deletePinnedFolderImpl(folderId: String, deleteCon
             readerArticle = if (wasActiveRemoved) null else current.readerArticle,
             isReaderLoading = if (wasActiveRemoved) false else current.isReaderLoading,
             findInPage = if (wasActiveRemoved) FindInPageState() else current.findInPage,
+            isShieldSheetOpen = if (wasActiveRemoved) false else current.isShieldSheetOpen,
+            isSiteRulesOpen = if (wasActiveRemoved) false else current.isSiteRulesOpen,
+            contextMenuHit = if (wasActiveRemoved) null else current.contextMenuHit,
+            installSheetCandidate = if (wasActiveRemoved) null else current.installSheetCandidate,
             externalAppPrompt = if (current.externalAppPrompt?.tabId in removedIds || wasActiveRemoved) null else current.externalAppPrompt,
             httpsErrorPrompt = if (current.httpsErrorPrompt?.tabId in removedIds || wasActiveRemoved) null else current.httpsErrorPrompt,
-            permissionPrompt = if (current.permissionPrompt?.tabId in removedIds || wasActiveRemoved) null else current.permissionPrompt
+            permissionPrompt = if (current.permissionPrompt?.tabId in removedIds || wasActiveRemoved) null else current.permissionPrompt,
+            sslErrorPrompt = if (current.sslErrorPrompt?.tabId in removedIds || wasActiveRemoved) null else current.sslErrorPrompt,
+            httpAuthPrompt = if (current.httpAuthPrompt?.tabId in removedIds || wasActiveRemoved) null else current.httpAuthPrompt,
+            jsDialogPrompt = if (current.jsDialogPrompt?.tabId in removedIds || wasActiveRemoved) null else current.jsDialogPrompt
         )
     }
 

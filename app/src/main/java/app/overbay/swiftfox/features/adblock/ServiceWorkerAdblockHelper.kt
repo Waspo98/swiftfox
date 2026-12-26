@@ -90,13 +90,24 @@ class ServiceWorkerAdblockHelper(
         ) {
             return
         }
-        if (!installedProfiles.add(profileName)) return
-        runCatching {
+        if (profileName in installedProfiles) return
+        val ok = runCatching {
             val controller = ProfileStore.getInstance().getProfile(profileName)?.serviceWorkerController
-            controller?.setServiceWorkerClient(object : android.webkit.ServiceWorkerClient() {
+                ?: return@runCatching false
+            controller.setServiceWorkerClient(object : android.webkit.ServiceWorkerClient() {
                 override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? =
                     interceptRequest(request)
             })
+            true
+        }.getOrDefault(false)
+        if (ok) {
+            installedProfiles.add(profileName)
+        }
+    }
+
+    fun onProfileDeleted(profileName: String) {
+        if (profileName.isNotBlank()) {
+            installedProfiles.remove(profileName)
         }
     }
 

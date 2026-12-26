@@ -116,6 +116,14 @@ class BackgroundMediaService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val startedViaForegroundIntent =
             intent?.getBooleanExtra(EXTRA_EXPECT_FOREGROUND, false) == true
+        if (pendingStopAfterStart) {
+            pendingStopAfterStart = false
+            if (startedViaForegroundIntent && !isForeground) {
+                promoteToForegroundSafe(buildNotification(playingOverride = false))
+            }
+            stopForegroundAndSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_UPDATE -> {
                 val nextTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty()
@@ -310,6 +318,7 @@ class BackgroundMediaService : Service() {
         }
         isServiceRunning = false
         isStartPending = false
+        pendingStopAfterStart = false
         isForeground = false
         if (runningInstance?.get() === this) {
             runningInstance = null
@@ -327,6 +336,7 @@ class BackgroundMediaService : Service() {
         setNoisyReceiverRegistered(false)
         isServiceRunning = false
         isStartPending = false
+        pendingStopAfterStart = false
         if (runningInstance?.get() === this) {
             runningInstance = null
         }
@@ -533,6 +543,9 @@ class BackgroundMediaService : Service() {
         private var isStartPending: Boolean = false
 
         @Volatile
+        private var pendingStopAfterStart: Boolean = false
+
+        @Volatile
         private var runningInstance: WeakReference<BackgroundMediaService>? = null
 
         private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
@@ -615,6 +628,9 @@ class BackgroundMediaService : Service() {
             webAppId: String? = null
         ) {
             if (!isPlaying && !isServiceRunning && !isStartPending) return
+            if (isPlaying) {
+                pendingStopAfterStart = false
+            }
             val existing = runningInstance?.get()
             if (existing != null) {
                 // Update active service directly on Main thread so background track transitions
@@ -655,7 +671,25 @@ class BackgroundMediaService : Service() {
         }
 
         fun stop(context: Context) {
-            isStartPending = false
+            val live = runningInstance?.get()
+            if (live != null) {
+                runningInstance = null
+                isServiceRunning = false
+                isStartPending = false
+                pendingStopAfterStart = false
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    live.stopForegroundAndSelf()
+                } else {
+                    mainHandler.post { live.stopForegroundAndSelf() }
+                }
+                return
+            }
+            if (isStartPending) {
+                // Defer stop until onStartCommand fulfills Android 12-15 startForeground() contract.
+                pendingStopAfterStart = true
+                return
+            }
+            pendingStopAfterStart = false
             runCatching {
                 context.stopService(Intent(context, BackgroundMediaService::class.java))
             }

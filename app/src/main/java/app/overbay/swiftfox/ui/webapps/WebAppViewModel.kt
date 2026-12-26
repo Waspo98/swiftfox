@@ -671,12 +671,7 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         override fun onJsDialogPrompt(prompt: JsDialogPrompt) {
-            _uiState.value.jsDialogPrompt?.let { prev ->
-                runCatching {
-                    prev.promptResult?.cancel()
-                    prev.result?.cancel()
-                }
-            }
+            _uiState.value.jsDialogPrompt?.dismissSilently()
             _uiState.update { it.copy(jsDialogPrompt = prompt) }
         }
 
@@ -1311,9 +1306,7 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
                 val restored = app.tabStateDiskStore.loadStateBlocking(diskKey, isPrivate = false)
                 withContext(Dispatchers.Main) {
                     if (!session.isDestroyed && mainSession === session && session.webView.url.isNullOrBlank()) {
-                        if (restored != null) {
-                            session.restoreState(restored)
-                        } else {
+                        if (restored == null || !session.restoreState(restored)) {
                             session.loadUrl(url)
                         }
                     }
@@ -1558,31 +1551,35 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
                 zapper = ZapperUiState(isActive = true)
             )
         }
-        session.evaluateJavascript(
-            app.zapperController.buildStartScript(
+        session.evaluateInIsolatedWorldOrPage(
+            script = app.zapperController.buildStartScript(
                 accentHex = accentHex,
                 bridgeToken = session.tokens.zapperToken,
                 runtimeKey = session.tokens.zapperKey
-            )
+            ),
+            isStart = true
         )
     }
 
     fun stopElementZapper() {
         mainSession?.let { s ->
-            s.evaluateJavascript(app.zapperController.buildStopScript(s.tokens.zapperKey))
+            s.evaluateInIsolatedWorldOrPage(
+                script = app.zapperController.buildStopScript(s.tokens.zapperKey),
+                isStop = true
+            )
         }
         _uiState.update { it.copy(zapper = ZapperUiState()) }
     }
 
     fun adjustZapperScope(delta: Int) {
         mainSession?.let { s ->
-            s.evaluateJavascript(app.zapperController.buildAdjustScopeScript(delta, s.tokens.zapperKey))
+            s.evaluateInIsolatedWorldOrPage(app.zapperController.buildAdjustScopeScript(delta, s.tokens.zapperKey))
         }
     }
 
     fun setZapperScopeDepth(depth: Int) {
         mainSession?.let { s ->
-            s.evaluateJavascript(app.zapperController.buildSetScopeScript(depth, s.tokens.zapperKey))
+            s.evaluateInIsolatedWorldOrPage(app.zapperController.buildSetScopeScript(depth, s.tokens.zapperKey))
         }
     }
 
@@ -1590,25 +1587,25 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
         if (!_uiState.value.zapper.isActive || _uiState.value.zapper.selectedSelector == null) return
         _uiState.update { it.copy(zapper = it.zapper.copy(isPreviewing = enabled)) }
         mainSession?.let { s ->
-            s.evaluateJavascript(app.zapperController.buildSetPreviewScript(enabled, s.tokens.zapperKey))
+            s.evaluateInIsolatedWorldOrPage(app.zapperController.buildSetPreviewScript(enabled, s.tokens.zapperKey))
         }
     }
 
     fun zapSelectedElementOnce() {
         mainSession?.let { s ->
-            s.evaluateJavascript(app.zapperController.buildZapOnceScript(s.tokens.zapperKey))
+            s.evaluateInIsolatedWorldOrPage(app.zapperController.buildZapOnceScript(s.tokens.zapperKey))
         }
     }
 
     fun undoZapperTemporaryZap() {
         mainSession?.let { s ->
-            s.evaluateJavascript(app.zapperController.buildUndoLastZapScript(s.tokens.zapperKey))
+            s.evaluateInIsolatedWorldOrPage(app.zapperController.buildUndoLastZapScript(s.tokens.zapperKey))
         }
     }
 
     fun blockSelectedElementPermanently() {
         mainSession?.let { s ->
-            s.evaluateJavascript(app.zapperController.buildConfirmBlockPermanentScript(s.tokens.zapperKey))
+            s.evaluateInIsolatedWorldOrPage(app.zapperController.buildConfirmBlockPermanentScript(s.tokens.zapperKey))
         }
     }
 
@@ -1763,6 +1760,7 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
         val needed = buildList {
             if (prompt.isGeolocation) {
                 add(Manifest.permission.ACCESS_FINE_LOCATION)
+                add(Manifest.permission.ACCESS_COARSE_LOCATION)
             } else {
                 if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in prompt.resources) add(Manifest.permission.CAMERA)
                 if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in prompt.resources) add(Manifest.permission.RECORD_AUDIO)
@@ -1780,7 +1778,9 @@ class WebAppViewModel(application: Application) : AndroidViewModel(application) 
         bridge(needed) { grants ->
             val anyOk = if (prompt.isGeolocation) {
                 grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-                    ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                    grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+                    ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
             } else {
                 needed.all { grants[it] == true }
             }

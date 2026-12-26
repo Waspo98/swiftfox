@@ -39,8 +39,7 @@ interface WebChromeCallbacks {
     fun onOpenNewWindow(parentTabId: String, resultMsg: Message?): Boolean
     fun onCloseWindow(tabId: String)
     fun onJsDialogPrompt(prompt: JsDialogPrompt) {
-        prompt.result?.cancel()
-        prompt.promptResult?.cancel()
+        prompt.dismissSilently()
     }
 }
 
@@ -224,8 +223,14 @@ class SwiftfoxChromeClient(
     ): Boolean {
         val origin = ScriptInjector.extractOrigin(url.orEmpty()).orEmpty()
         if (origin.isNotBlank() && origin in suppressedJsDialogOrigins) {
-            result?.cancel()
-            promptResult?.cancel()
+            if (kind == JsDialogKind.BEFORE_UNLOAD) {
+                runCatching { result?.confirm() }
+            } else {
+                runCatching {
+                    result?.cancel()
+                    promptResult?.cancel()
+                }
+            }
             return true
         }
         val host = OmniboxEngine.extractHost(url.orEmpty()).ifBlank { origin }

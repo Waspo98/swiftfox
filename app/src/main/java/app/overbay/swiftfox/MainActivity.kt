@@ -155,7 +155,9 @@ class MainActivity : ComponentActivity() {
             }
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    val out = contentResolver.openOutputStream(uri) ?: return@runCatching false
+                    val out = contentResolver.openOutputStream(uri, "wt")
+                        ?: contentResolver.openOutputStream(uri)
+                        ?: return@runCatching false
                     out.bufferedWriter(Charsets.UTF_8).use { writer ->
                         writer.write(html)
                     }
@@ -193,6 +195,18 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(state.hasLoadedSettings, state.settings.themeMode) {
                 if (state.hasLoadedSettings) {
                     applyApplicationNightMode(state.settings.themeMode)
+                }
+            }
+
+            val shouldAutoEnterPip = state.settings.pictureInPictureEnabled &&
+                (state.isFullscreenVideo || state.activeTab?.isPlayingVideo == true)
+            LaunchedEffect(shouldAutoEnterPip) {
+                runCatching {
+                    val params = PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(16, 9))
+                        .setAutoEnterEnabled(shouldAutoEnterPip)
+                        .build()
+                    setPictureInPictureParams(params)
                 }
             }
 
@@ -327,11 +341,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        val state = viewModel.uiState.value
-        val activeVideoPlaying = state.isFullscreenVideo || state.activeTab?.isPlayingVideo == true
-        if (activeVideoPlaying && state.settings.pictureInPictureEnabled) {
-            enterSwiftfoxPip()
-        }
+        // Auto-PiP is driven by PictureInPictureParams.setAutoEnterEnabled (minSdk 31) so
+        // launching Share, File Chooser, Print, Permission, Role, or SAF intents never shrinks into PiP.
     }
 
     override fun onMultiWindowModeChanged(

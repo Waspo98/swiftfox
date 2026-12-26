@@ -28,6 +28,7 @@ import app.overbay.swiftfox.data.db.ZappedRuleEntity
 import app.overbay.swiftfox.data.prefs.AccentPreset
 import app.overbay.swiftfox.data.prefs.AppIconBackgroundMode
 import app.overbay.swiftfox.data.prefs.AppIconColorStyle
+import app.overbay.swiftfox.data.prefs.BrowserSettings
 import app.overbay.swiftfox.data.prefs.DevicePosture
 import app.overbay.swiftfox.data.prefs.ExternalAppLinkPolicy
 import app.overbay.swiftfox.data.prefs.NightSurfaceStyle
@@ -153,11 +154,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     internal val readerRequestCounter = AtomicLong(0L)
     internal val incomingIntentLock = Any()
     internal var initialTabsLoaded = false
+    @Volatile
+    internal var lastLoadedSettings: BrowserSettings? = null
     internal val startupTabReconciliationDone = AtomicBoolean(false)
     internal var hasReceivedInitialPosture = false
     internal var hasAskedNotificationPermission = false
     internal data class PendingIncomingIntent(
-        val url: String,
+        val url: String? = null,
+        val searchQuery: String? = null,
         val isExternalApp: Boolean
     )
 
@@ -398,11 +402,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         session: BrowserSession,
         enabled: Boolean = _uiState.value.settings.userscriptsEnabled
     ) {
-        if (!enabled || session.isPrivate || cachedProactiveDocStartScripts.isEmpty()) {
+        val hasAnyEnabled = _userscripts.value.any { it.enabled } || cachedProactiveDocStartScripts.isNotEmpty()
+        if (!enabled || !hasAnyEnabled) {
             session.updateProactiveDocumentStartUserscripts("", emptyList())
             return
         }
         val gmShim = app.userscriptBridge.buildShimInitScript(session.proactiveGmToken, session.proactiveGmKey)
+        if (session.isPrivate) {
+            session.updateProactiveDocumentStartUserscripts(gmShim, emptyList())
+            return
+        }
         val snippets = app.userscriptBridge.buildPerScriptSnippets(
             scriptsWithStorage = cachedProactiveDocStartScripts,
             runAt = UserscriptRunAt.DOCUMENT_START,
@@ -423,12 +432,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 emptyList()
             }
+            val hasAnyEnabled = enabled && (_userscripts.value.any { it.enabled } || scripts.isNotEmpty())
             cachedProactiveDocStartScripts = scripts
             proactiveDocStartCacheLoaded = true
             pool.updateAllProactiveDocumentStartUserscripts(
                 enabled = enabled,
                 scriptsWithStorage = scripts,
-                userscriptBridge = app.userscriptBridge
+                userscriptBridge = app.userscriptBridge,
+                hasAnyEnabledUserscripts = hasAnyEnabled
             )
         }
     }
@@ -468,6 +479,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun onAppForegrounded() {
         if (!startupTabReconciliationDone.get()) return
         runAutoClearStaleTabsIfNeeded()
+        // Re-apply active tab site overrides because onAppBackgrounded() restores profile cookies default.
+        _uiState.value.activeTabId?.let { activeId ->
+            applyResolvedSettingsToTab(
+                tabId = activeId,
+                reloadIfModeChanged = false,
+                updateWebDark = false,
+                applyIfWebDarkDirty = false
+            )
+        }
         app.mozillaSyncCoordinator.syncSwiftfoxAndZenOnForegroundIfDue()
     }
 

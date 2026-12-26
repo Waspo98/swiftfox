@@ -365,7 +365,19 @@ object WebAppManifestParser {
     }
 
     fun parseColorInt(hex: String?): Int? {
-        val normalized = normalizeCssColorHex(hex) ?: return null
+        val clean = hex?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        // Already-normalized Android #RRGGBB / #AARRGGBB hex must NOT pass through normalizeCssColorHex,
+        // which interprets 8-digit hex as CSS #RRGGBBAA and swaps alpha with blue.
+        if (clean.startsWith("#")) {
+            val digits = clean.substring(1)
+            if (digits.length == 6 && digits.all(::isHexDigit)) {
+                return (0xFF000000L or digits.toLong(16)).toInt()
+            }
+            if (digits.length == 8 && digits.all(::isHexDigit)) {
+                return digits.toLong(16).toInt()
+            }
+        }
+        val normalized = normalizeCssColorHex(clean) ?: return null
         val raw = normalized.removePrefix("#")
         return when (raw.length) {
             6 -> (0xFF000000L or raw.toLong(16)).toInt()

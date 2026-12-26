@@ -356,21 +356,23 @@ internal fun MozillaSyncCoordinator.onZenSpacesSyncEnabledChangedImpl(enabled: B
 }
 
 private fun MozillaSyncCoordinator.enqueueZenOpAndFlushAsync(op: ZenSpacesCodec.ZenPendingOp) {
-    if (accountManager?.connectedAccount() == null) return
+    if (accountManager?.connectedAccount() == null || isSigningOut.get()) return
     if (!lastKnownZenSpacesSyncEnabled) return
     val gen = authGeneration.get()
-    zenPendingOpsStore.enqueueBuffered(op)
     scope.launch(Dispatchers.IO) {
         val settings = prefs.settingsFlow.first()
         lastKnownZenSpacesSyncEnabled = settings.syncZenSpacesEnabled
-        if (!settings.syncZenSpacesEnabled) {
-            zenPendingOpsStore.clear()
-            return@launch
-        }
-        zenPendingOpsStore.persistPendingToDisk()
         zenMutationMutex.withLock {
-            if (authGeneration.get() != gen || !lastKnownZenSpacesSyncEnabled) return@withLock
+            if (!settings.syncZenSpacesEnabled) {
+                zenPendingOpsStore.clear()
+                return@withLock
+            }
+            if (authGeneration.get() != gen || isSigningOut.get() || !lastKnownZenSpacesSyncEnabled) {
+                return@withLock
+            }
             val account = accountManager?.connectedAccount() ?: return@withLock
+            zenPendingOpsStore.enqueueBuffered(op)
+            zenPendingOpsStore.persistPendingToDisk()
             val pendingOps = zenPendingOpsStore.snapshotPending()
             if (pendingOps.isEmpty()) return@withLock
             runCatching {

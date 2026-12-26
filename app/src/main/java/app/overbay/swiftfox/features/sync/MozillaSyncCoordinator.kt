@@ -891,6 +891,7 @@ class MozillaSyncCoordinator(
             syncMutex.withLock {
                 bookmarkMirrorMutex.withLock {
                     historyMirrorMutex.withLock {
+                        zenMutationMutex.withLock {
                         isSigningOut.set(true)
                         try {
                             authGeneration.incrementAndGet()
@@ -975,6 +976,7 @@ class MozillaSyncCoordinator(
                             }
                         } finally {
                             isSigningOut.set(false)
+                        }
                         }
                     }
                 }

@@ -129,6 +129,10 @@ class DownloadForegroundService : Service() {
         stopSelfResult(startId)
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopForegroundAndSelf(startId)
+    }
+
     override fun onDestroy() {
         isForeground = false
         isServiceRunning.set(false)

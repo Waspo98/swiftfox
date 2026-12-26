@@ -70,6 +70,17 @@ internal object FileChooserCameraHelper {
         return PreparedChooser(chooser, outputUri)
     }
 
+    fun cleanupStaleCaptures(context: Context, maxAgeMs: Long = 10 * 60 * 1000L) {
+        val dir = File(context.cacheDir, "camera_captures")
+        if (!dir.isDirectory) return
+        val cutoff = if (maxAgeMs <= 0L) Long.MAX_VALUE else System.currentTimeMillis() - maxAgeMs
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile && (maxAgeMs <= 0L || file.lastModified() <= cutoff)) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
     fun parseResultWithCaptureFallback(
         resultCode: Int,
         data: Intent?,

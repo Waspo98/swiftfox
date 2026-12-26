@@ -143,10 +143,24 @@ class SwiftfoxApp : Application() {
         tabSessionPool = TabSessionPool(
             maxWarmSessions = resolvedMaxWarmSessions,
             diskStore = tabStateDiskStore,
-            ioScope = appScope
+            ioScope = appScope,
+            onProfileDeleted = { profileName ->
+                if (::serviceWorkerAdblockHelper.isInitialized) {
+                    serviceWorkerAdblockHelper.onProfileDeleted(profileName)
+                }
+            }
         )
         appScope.launch {
             tabStateDiskStore.warmIndex()
+            app.overbay.swiftfox.engine.FileChooserCameraHelper.cleanupStaleCaptures(
+                this@SwiftfoxApp,
+                maxAgeMs = 0L
+            )
+            runCatching {
+                cacheDir.listFiles { f ->
+                    f.isFile && f.name.startsWith("sf_blob_") && f.name.endsWith(".tmp")
+                }?.forEach { runCatching { it.delete() } }
+            }
         }
         database = SwiftfoxDatabase.getInstance(this)
         preferencesRepository = PreferencesRepository(this)

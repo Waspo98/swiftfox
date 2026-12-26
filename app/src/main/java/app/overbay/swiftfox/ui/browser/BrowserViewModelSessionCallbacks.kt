@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import app.overbay.swiftfox.data.db.ZappedRuleEntity
 import app.overbay.swiftfox.data.prefs.ExternalAppLinkPolicy
 import app.overbay.swiftfox.engine.BackgroundMediaService
+import app.overbay.swiftfox.engine.BrowserSession
 import app.overbay.swiftfox.engine.ContextMenuHit
 import app.overbay.swiftfox.engine.ExternalAppPrompt
 import app.overbay.swiftfox.engine.HttpAuthPrompt
@@ -176,24 +177,29 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                 loadError = null
             )
         }
+        val snap = _uiState.value
+        val clearSsl = snap.sslErrorPrompt?.tabId == tabId
+        val clearAuth = snap.httpAuthPrompt?.tabId == tabId
+        val clearJs = snap.jsDialogPrompt?.tabId == tabId
+        if (clearSsl) {
+            runCatching { snap.sslErrorPrompt?.handler?.cancel() }
+        }
+        if (clearAuth) {
+            runCatching { snap.httpAuthPrompt?.handler?.cancel() }
+        }
+        if (clearJs) {
+            snap.jsDialogPrompt?.dismissSilently()
+        }
         _uiState.update { s ->
-            val clearSsl = s.sslErrorPrompt?.tabId == tabId
-            val clearAuth = s.httpAuthPrompt?.tabId == tabId
-            val clearJs = s.jsDialogPrompt?.tabId == tabId
-            if (clearJs) {
-                s.jsDialogPrompt?.let {
-                    runCatching {
-                        it.promptResult?.cancel()
-                        it.result?.cancel()
-                    }
-                }
-            }
-            if (tabId in s.pwaCandidatesByTab || clearSsl || clearAuth || clearJs) {
+            val clearSslState = s.sslErrorPrompt?.tabId == tabId
+            val clearAuthState = s.httpAuthPrompt?.tabId == tabId
+            val clearJsState = s.jsDialogPrompt?.tabId == tabId
+            if (tabId in s.pwaCandidatesByTab || clearSslState || clearAuthState || clearJsState) {
                 s.copy(
                     pwaCandidatesByTab = s.pwaCandidatesByTab - tabId,
-                    sslErrorPrompt = if (clearSsl) null else s.sslErrorPrompt,
-                    httpAuthPrompt = if (clearAuth) null else s.httpAuthPrompt,
-                    jsDialogPrompt = if (clearJs) null else s.jsDialogPrompt
+                    sslErrorPrompt = if (clearSslState) null else s.sslErrorPrompt,
+                    httpAuthPrompt = if (clearAuthState) null else s.httpAuthPrompt,
+                    jsDialogPrompt = if (clearJsState) null else s.jsDialogPrompt
                 )
             } else {
                 s
@@ -215,6 +221,10 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                     readerArticle = null,
                     isReaderLoading = false,
                     findInPage = FindInPageState(),
+                    isShieldSheetOpen = false,
+                    isSiteRulesOpen = false,
+                    contextMenuHit = null,
+                    installSheetCandidate = null,
                     externalAppPrompt = if (s.externalAppPrompt?.tabId == tabId) null else s.externalAppPrompt,
                     httpsErrorPrompt = if (s.httpsErrorPrompt?.tabId == tabId) null else s.httpsErrorPrompt,
                     permissionPrompt = if (s.permissionPrompt?.tabId == tabId) null else s.permissionPrompt
@@ -312,6 +322,16 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                     userscriptBridge = app.userscriptBridge,
                     skipIfClaimedRuntime = if (!tabIsPrivate) {
                         session.proactiveGmKey to session.proactiveGmToken
+                    } else {
+                        null
+                    },
+                    gmTokenOverride = if (session.hasProactiveDocumentStartUserscripts) {
+                        session.proactiveGmToken
+                    } else {
+                        null
+                    },
+                    gmKeyOverride = if (session.hasProactiveDocumentStartUserscripts) {
+                        session.proactiveGmKey
                     } else {
                         null
                     },
@@ -436,6 +456,16 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                     docEndUserscripts = payload.docEndUserscripts,
                     docIdleUserscripts = payload.docIdleUserscripts,
                     userscriptBridge = app.userscriptBridge,
+                    gmTokenOverride = if (session.hasProactiveDocumentStartUserscripts) {
+                        session.proactiveGmToken
+                    } else {
+                        null
+                    },
+                    gmKeyOverride = if (session.hasProactiveDocumentStartUserscripts) {
+                        session.proactiveGmKey
+                    } else {
+                        null
+                    },
                     isDestroyed = { session.isDestroyed }
                 )
                 session.evaluateJavascript(app.readerExtractor.buildCheckReadableScript()) { raw ->
@@ -675,18 +705,10 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
 
     override fun onJsDialogPrompt(prompt: JsDialogPrompt) {
         if (_uiState.value.activeTabId != prompt.tabId) {
-            runCatching {
-                prompt.promptResult?.cancel()
-                prompt.result?.cancel()
-            }
+            prompt.dismissSilently()
             return
         }
-        _uiState.value.jsDialogPrompt?.let { prev ->
-            runCatching {
-                prev.promptResult?.cancel()
-                prev.result?.cancel()
-            }
-        }
+        _uiState.value.jsDialogPrompt?.dismissSilently()
         _uiState.update { it.copy(jsDialogPrompt = prompt) }
     }
 
@@ -756,7 +778,7 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                     onHideFullscreenViewBridge?.invoke()
                 }
             }
-            _uiState.value.permissionPrompt?.takeIf { it.tabId == tabId || wasActive }?.let(::denyPromptSilently)
+            cancelTabSecurityPrompts(tabIds = setOf(tabId), clearAll = wasActive)
             _uiState.update { state ->
                 state.copy(
                     tabs = state.tabs.map { tab ->
@@ -777,6 +799,10 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                     readerArticle = if (wasActive) null else state.readerArticle,
                     isReaderLoading = if (wasActive) false else state.isReaderLoading,
                     isFullscreenVideo = if (wasActive) false else state.isFullscreenVideo,
+                    isShieldSheetOpen = if (wasActive) false else state.isShieldSheetOpen,
+                    isSiteRulesOpen = if (wasActive) false else state.isSiteRulesOpen,
+                    contextMenuHit = if (wasActive) null else state.contextMenuHit,
+                    installSheetCandidate = if (wasActive) null else state.installSheetCandidate,
                     permissionPrompt = if (state.permissionPrompt?.tabId == tabId || wasActive) null else state.permissionPrompt,
                     externalAppPrompt = if (state.externalAppPrompt?.tabId == tabId || wasActive) null else state.externalAppPrompt,
                     httpsErrorPrompt = if (state.httpsErrorPrompt?.tabId == tabId || wasActive) null else state.httpsErrorPrompt,
@@ -1313,7 +1339,12 @@ internal fun BrowserViewModel.createSessionCallbacks(): SessionHostCallbacks = o
                 val meta = WebAppDetector.parseMetadataMessage(json) ?: return
                 val expectedOrigin = ScriptInjector.extractOrigin(meta.pageUrl) ?: return
                 viewModelScope.launch(Dispatchers.IO + ioExceptionHandler) {
-                    val candidate = app.webAppRepository.resolveInstallCandidate(meta)
+                    val candidate = app.webAppRepository.resolveInstallCandidate(
+                        meta = meta,
+                        profileName = pool.getExisting(tabId)?.profileName
+                            ?: BrowserSession.DEFAULT_PROFILE_NAME,
+                        isPrivate = tab.isPrivate
+                    )
                     withContext(Dispatchers.Main) {
                         val session = pool.getExisting(tabId)
                         val liveUrl = session?.webView?.url.orEmpty()

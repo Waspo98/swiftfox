@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.net.Uri
 import android.util.LruCache
 import app.overbay.swiftfox.features.omnibox.OmniboxEngine
+import app.overbay.swiftfox.features.sharing.SafeHttpFetchHelper
 import com.caverock.androidsvg.SVG
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -24,6 +25,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -658,8 +660,9 @@ class FaviconRepository(
                         putHostBitmap(scope.primaryKey, diskBmp, writeDisk = false)
                         return@launch
                     }
+                    val allowLocal = OmniboxEngine.isLocalHostOrLan(scope.host)
                     for (iconUrl in sanitized) {
-                        val bmp = downloadAndDecodeBitmap(iconUrl)
+                        val bmp = downloadAndDecodeBitmap(iconUrl, allowLocalTargets = allowLocal)
                         if (bmp != null) {
                             putHostBitmap(scope.primaryKey, bmp, writeDisk = true)
                             break
@@ -1177,13 +1180,14 @@ class FaviconRepository(
         if (!htmlResult.succeeded || !isHtmlResultWithinScope(htmlResult, scope)) {
             return null
         }
+        val allowLocal = OmniboxEngine.isLocalHostOrLan(scope.host)
         for (iconUrl in htmlResult.candidates) {
-            downloadAndDecodeBitmap(iconUrl)?.let { bmp ->
+            downloadAndDecodeBitmap(iconUrl, allowLocalTargets = allowLocal)?.let { bmp ->
                 toSampledIcon(bmp)?.let { return it }
             }
         }
         for (directUrl in targets.directIconUrls) {
-            downloadAndDecodeBitmap(directUrl)?.let { bmp ->
+            downloadAndDecodeBitmap(directUrl, allowLocalTargets = allowLocal)?.let { bmp ->
                 toSampledIcon(bmp)?.let { return it }
             }
         }
@@ -1191,20 +1195,21 @@ class FaviconRepository(
     }
 
     private suspend fun fetchFaviconFromNetwork(originalUrl: String, scope: FaviconScope): Bitmap? {
+        val allowLocal = OmniboxEngine.isLocalHostOrLan(scope.host)
         val domCandidates = synchronized(discoveredDomIconUrls) {
             discoveredDomIconUrls[scope.primaryKey]
         }.orEmpty()
         for (iconUrl in domCandidates) {
-            downloadAndDecodeBitmap(iconUrl)?.let { return it }
+            downloadAndDecodeBitmap(iconUrl, allowLocalTargets = allowLocal)?.let { return it }
         }
 
         val targets = buildProbeTargets(originalUrl, scope)
 
         // 1. Parse target HTML <head> for high-res apple-touch-icon / icon links
         // (avoids sending unauthenticated GETs to deep URL paths or query strings)
-        var htmlResult = discoverIconUrlsFromHtml(targets.htmlProbeUrl)
+        var htmlResult = discoverIconUrlsFromHtml(targets.htmlProbeUrl, allowLocalTargets = allowLocal)
         if (!htmlResult.succeeded && targets.alternateHtmlProbeUrl != null) {
-            val alternate = discoverIconUrlsFromHtml(targets.alternateHtmlProbeUrl)
+            val alternate = discoverIconUrlsFromHtml(targets.alternateHtmlProbeUrl, allowLocalTargets = allowLocal)
             htmlResult = if (alternate.succeeded || alternate.isAuthBlocked) {
                 alternate
             } else {
@@ -1212,12 +1217,12 @@ class FaviconRepository(
             }
         }
         for (iconUrl in htmlResult.candidates) {
-            downloadAndDecodeBitmap(iconUrl)?.let { return it }
+            downloadAndDecodeBitmap(iconUrl, allowLocalTargets = allowLocal)?.let { return it }
         }
 
         // 2. Direct /apple-touch-icon.png and /favicon.ico on the target base
         for (directUrl in targets.directIconUrls) {
-            downloadAndDecodeBitmap(directUrl)?.let { return it }
+            downloadAndDecodeBitmap(directUrl, allowLocalTargets = allowLocal)?.let { return it }
         }
 
         // 2b. For a custom-port LAN app navigated to an internal route (e.g. :8989/series) whose
@@ -1225,55 +1230,80 @@ class FaviconRepository(
         // fall back to the port's root icon. Never steal origin root icons for default-port subpath
         // reverse proxies (e.g. /radarr).
         if (targets.isSubpathProbe && scope.hasExplicitPort && (htmlResult.succeeded || htmlResult.isAuthBlocked)) {
-            downloadAndDecodeBitmap("${targets.origin}/apple-touch-icon.png")?.let { return it }
-            downloadAndDecodeBitmap("${targets.origin}/favicon.ico")?.let { return it }
+            downloadAndDecodeBitmap("${targets.origin}/apple-touch-icon.png", allowLocalTargets = allowLocal)?.let { return it }
+            downloadAndDecodeBitmap("${targets.origin}/favicon.ico", allowLocalTargets = allowLocal)?.let { return it }
         }
 
         // 3. DuckDuckGo fallback ONLY when explicitly enabled and only for public default-port domains
         if (allowExternalFaviconFallback && !scope.hasExplicitPort && isPublicFallbackEligibleHost(scope.host)) {
-            downloadAndDecodeBitmap("https://icons.duckduckgo.com/ip3/${scope.host}.ico")?.let { return it }
+            downloadAndDecodeBitmap("https://icons.duckduckgo.com/ip3/${scope.host}.ico", allowLocalTargets = false)?.let { return it }
         }
 
         return null
     }
 
-    private suspend fun discoverIconUrlsFromHtml(targetUrl: String): HtmlDiscoveryResult {
+    private suspend fun discoverIconUrlsFromHtml(
+        targetUrl: String,
+        allowLocalTargets: Boolean = false
+    ): HtmlDiscoveryResult {
         var succeeded = false
         var isAuthBlocked = false
         var finalUrl = targetUrl
         val htmlSnippet = try {
-            val req = Request.Builder()
-                .url(targetUrl)
-                .header("User-Agent", FAVICON_USER_AGENT)
-                .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")
-                .build()
-            val call = httpClient.newCall(req)
-            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { call.cancel() }
-            try {
-                call.execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        if (resp.code == 401 || resp.code == 403) {
-                            isAuthBlocked = true
-                        }
-                        ""
-                    } else {
-                        succeeded = true
-                        finalUrl = resp.request.url.toString()
-                        val contentType = resp.header("Content-Type").orEmpty()
-                        if (contentType.isNotBlank() && !contentType.contains("html", ignoreCase = true)) {
-                            ""
+            var currentUrl = targetUrl.toHttpUrlOrNull()
+                ?: return HtmlDiscoveryResult(false, false, null, emptyList())
+            val sourceIsPublic = !allowLocalTargets
+            val client = SafeHttpFetchHelper.buildGuardedNoRedirectClient(
+                baseClient = httpClient,
+                blockLocalDns = sourceIsPublic
+            )
+            var result = ""
+            var hops = 0
+            while (hops <= 5) {
+                if (SafeHttpFetchHelper.isBlockedPublicToLocalTarget(currentUrl, sourceIsPublic)) {
+                    break
+                }
+                val req = Request.Builder()
+                    .url(currentUrl)
+                    .header("User-Agent", FAVICON_USER_AGENT)
+                    .header("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")
+                    .build()
+                val call = client.newCall(req)
+                val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { call.cancel() }
+                var redirected = false
+                try {
+                    call.execute().use { resp ->
+                        if (resp.isRedirect) {
+                            val location = resp.header("Location") ?: return@use
+                            val nextUrl = currentUrl.resolve(location) ?: return@use
+                            if (nextUrl.scheme == "http" || nextUrl.scheme == "https") {
+                                currentUrl = nextUrl
+                                hops++
+                                redirected = true
+                            }
+                        } else if (!resp.isSuccessful) {
+                            if (resp.code == 401 || resp.code == 403) {
+                                isAuthBlocked = true
+                            }
                         } else {
-                            val source = resp.body.source()
-                            source.request(MAX_HTML_PEEK_BYTES)
-                            val peek = source.buffer.clone()
-                            val byteCount = minOf(peek.size, MAX_HTML_PEEK_BYTES)
-                            peek.readUtf8(byteCount)
+                            succeeded = true
+                            finalUrl = resp.request.url.toString()
+                            val contentType = resp.header("Content-Type").orEmpty()
+                            if (contentType.isBlank() || contentType.contains("html", ignoreCase = true)) {
+                                val source = resp.body.source()
+                                source.request(MAX_HTML_PEEK_BYTES)
+                                val peek = source.buffer.clone()
+                                val byteCount = minOf(peek.size, MAX_HTML_PEEK_BYTES)
+                                result = peek.readUtf8(byteCount)
+                            }
                         }
                     }
+                } finally {
+                    cancelHandle?.dispose()
                 }
-            } finally {
-                cancelHandle?.dispose()
+                if (!redirected) break
             }
+            result
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
@@ -1296,51 +1326,82 @@ class FaviconRepository(
         )
     }
 
-    private suspend fun downloadAndDecodeBitmap(url: String): Bitmap? {
-        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return null
+    private suspend fun downloadAndDecodeBitmap(
+        url: String,
+        allowLocalTargets: Boolean = false
+    ): Bitmap? {
+        var currentUrl = url.toHttpUrlOrNull() ?: return null
+        if (currentUrl.scheme != "http" && currentUrl.scheme != "https") return null
+        val sourceIsPublic = !allowLocalTargets
+        val client = SafeHttpFetchHelper.buildGuardedNoRedirectClient(
+            baseClient = httpClient,
+            blockLocalDns = sourceIsPublic
+        )
         return try {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", FAVICON_USER_AGENT)
-                .build()
-            val call = httpClient.newCall(req)
-            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { call.cancel() }
-            try {
-                call.execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
-                    if (contentType.contains("html") || contentType.contains("text/plain")) {
-                        return@use null
-                    }
-                    val bytes = resp.body.byteStream().use { stream ->
-                        readBoundedBytes(stream, MAX_ICON_DOWNLOAD_BYTES)
-                    }
-                    if (bytes.isEmpty()) return@use null
-
-                    if (isSvgIconPayload(url, contentType, bytes)) {
-                        decodeSvgToBitmap(bytes, FAVICON_MAX_PX)?.let { return@use it }
-                    }
-
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@use null
-
-                    val decodeOpts = BitmapFactory.Options().apply {
-                        inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, FAVICON_MAX_PX * 2)
-                        inPreferredConfig = Bitmap.Config.ARGB_8888
-                    }
-                    val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return@use null
-                    val scaled = scaleBitmapIfNeeded(raw, FAVICON_MAX_PX)
-                    if (scaled == null) {
-                        if (!raw.isRecycled) raw.recycle()
-                        return@use null
-                    }
-                    if (scaled !== raw) raw.recycle()
-                    scaled
+            var hops = 0
+            while (hops <= 5) {
+                if (SafeHttpFetchHelper.isBlockedPublicToLocalTarget(currentUrl, sourceIsPublic)) {
+                    return null
                 }
-            } finally {
-                cancelHandle?.dispose()
+                val req = Request.Builder()
+                    .url(currentUrl)
+                    .header("User-Agent", FAVICON_USER_AGENT)
+                    .build()
+                val call = client.newCall(req)
+                val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { call.cancel() }
+                var nextRedirect: okhttp3.HttpUrl? = null
+                try {
+                    val decoded = call.execute().use { resp ->
+                        if (resp.isRedirect) {
+                            val location = resp.header("Location") ?: return@use null
+                            val resolved = currentUrl.resolve(location) ?: return@use null
+                            if (resolved.scheme == "http" || resolved.scheme == "https") {
+                                nextRedirect = resolved
+                            }
+                            return@use null
+                        }
+                        if (!resp.isSuccessful) return@use null
+                        val contentType = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                        if (contentType.contains("html") || contentType.contains("text/plain")) {
+                            return@use null
+                        }
+                        val bytes = resp.body.byteStream().use { stream ->
+                            readBoundedBytes(stream, MAX_ICON_DOWNLOAD_BYTES)
+                        }
+                        if (bytes.isEmpty()) return@use null
+
+                        if (isSvgIconPayload(currentUrl.toString(), contentType, bytes)) {
+                            decodeSvgToBitmap(bytes, FAVICON_MAX_PX)?.let { return@use it }
+                        }
+
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@use null
+
+                        val decodeOpts = BitmapFactory.Options().apply {
+                            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, FAVICON_MAX_PX * 2)
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return@use null
+                        val scaled = scaleBitmapIfNeeded(raw, FAVICON_MAX_PX)
+                        if (scaled == null) {
+                            if (!raw.isRecycled) raw.recycle()
+                            return@use null
+                        }
+                        if (scaled !== raw) raw.recycle()
+                        scaled
+                    }
+                    if (nextRedirect != null) {
+                        currentUrl = nextRedirect!!
+                        hops++
+                    } else {
+                        return decoded
+                    }
+                } finally {
+                    cancelHandle?.dispose()
+                }
             }
+            null
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {

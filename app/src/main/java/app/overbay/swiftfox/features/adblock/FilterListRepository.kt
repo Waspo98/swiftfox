@@ -395,8 +395,15 @@ class FilterListRepository(
     private fun listsDir(): File =
         File(File(appContext.filesDir, "adblock"), "lists").apply { mkdirs() }
 
-    private fun listFile(id: String): File =
-        File(listsDir(), "$id.txt")
+    private fun listFile(id: String): File {
+        require(VALID_FILTER_LIST_ID_REGEX.matches(id)) { "Invalid filter list id" }
+        val dir = listsDir()
+        val candidate = File(dir, "$id.txt")
+        require(candidate.canonicalFile.parentFile == dir.canonicalFile) {
+            "Filter list path escapes lists directory"
+        }
+        return candidate
+    }
 
     private fun writeAtomic(target: File, content: String): Boolean {
         val parent = target.parentFile ?: return false
@@ -426,6 +433,7 @@ class FilterListRepository(
     companion object {
         private const val MAX_FILTER_LIST_BYTES = 16 * 1024 * 1024
         internal const val MAX_CUSTOM_FILTER_LISTS = 20
+        internal val VALID_FILTER_LIST_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,80}$")
 
         private fun defaultHttpClient(): OkHttpClient =
             OkHttpClient.Builder()

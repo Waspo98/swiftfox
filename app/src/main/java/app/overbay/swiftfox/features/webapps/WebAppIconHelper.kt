@@ -11,18 +11,22 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.Base64
-import android.webkit.CookieManager
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorNode
 import androidx.compose.ui.graphics.vector.VectorPath
 import androidx.compose.ui.graphics.vector.toPath
 import androidx.core.graphics.drawable.IconCompat
+import app.overbay.swiftfox.engine.BrowserSession
 import app.overbay.swiftfox.features.icons.CustomIconSpec
 import app.overbay.swiftfox.features.icons.FaviconRepository
+import app.overbay.swiftfox.features.omnibox.OmniboxEngine
+import app.overbay.swiftfox.features.sharing.SafeHttpFetchHelper
 import app.overbay.swiftfox.ui.theme.spaceIconFor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -47,13 +51,21 @@ class WebAppIconHelper(
     suspend fun fetchBestIconBitmap(
         iconUrl: String?,
         pageUrl: String,
-        cookieHeader: String? = null
+        cookieHeader: String? = null,
+        profileName: String = BrowserSession.DEFAULT_PROFILE_NAME,
+        isPrivate: Boolean = false
     ): Bitmap? {
         if (!iconUrl.isNullOrBlank()) {
             val fromData = decodeDataImageUrl(iconUrl)
             if (fromData != null) return fromData
 
-            val downloaded = downloadBitmap(iconUrl, cookieHeader)
+            val downloaded = downloadBitmap(
+                url = iconUrl,
+                pageUrl = pageUrl,
+                explicitCookieHeader = cookieHeader,
+                profileName = profileName,
+                isPrivate = isPrivate
+            )
             if (downloaded != null) return downloaded
         }
         return faviconRepository.getOrFetchFavicon(pageUrl)
@@ -66,7 +78,9 @@ class WebAppIconHelper(
         pageUrl: String,
         customIconSpec: String?,
         fallbackLabel: String,
-        backgroundColorHex: String?
+        backgroundColorHex: String?,
+        profileName: String = BrowserSession.DEFAULT_PROFILE_NAME,
+        isPrivate: Boolean = false
     ): Bitmap {
         val spec = CustomIconSpec.parse(customIconSpec)
         when (spec) {
@@ -92,8 +106,13 @@ class WebAppIconHelper(
             }
         }
 
-        val cookie = runCatching { CookieManager.getInstance().getCookie(iconUrl ?: pageUrl) }.getOrNull()
-        val fetched = fetchBestIconBitmap(iconUrl = iconUrl, pageUrl = pageUrl, cookieHeader = cookie)
+        val fetched = fetchBestIconBitmap(
+            iconUrl = iconUrl,
+            pageUrl = pageUrl,
+            cookieHeader = null,
+            profileName = profileName,
+            isPrivate = isPrivate
+        )
         if (fetched != null) return fetched
 
         return renderMonogramBitmap(fallbackLabel, backgroundColorHex)
@@ -154,30 +173,70 @@ class WebAppIconHelper(
         return IconCompat.createWithAdaptiveBitmap(canvasBmp)
     }
 
-    private suspend fun downloadBitmap(url: String, cookieHeader: String?): Bitmap? = withContext(Dispatchers.IO) {
-        runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
-                )
-                .apply {
-                    if (!cookieHeader.isNullOrBlank()) {
-                        header("Cookie", cookieHeader)
-                    }
+    private suspend fun downloadBitmap(
+        url: String,
+        pageUrl: String,
+        explicitCookieHeader: String?,
+        profileName: String,
+        isPrivate: Boolean
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        try {
+            var currentUrl = url.toHttpUrlOrNull() ?: return@withContext null
+            if (currentUrl.scheme != "http" && currentUrl.scheme != "https") return@withContext null
+            val sourceHost = OmniboxEngine.extractHost(pageUrl)
+            val sourceIsPublic = sourceHost.isNotBlank() && !OmniboxEngine.isLocalHostOrLan(sourceHost)
+            val client = SafeHttpFetchHelper.buildGuardedNoRedirectClient(
+                baseClient = httpClientProvider(),
+                blockLocalDns = sourceIsPublic
+            )
+            var hops = 0
+            while (hops <= 5) {
+                if (SafeHttpFetchHelper.isBlockedPublicToLocalTarget(currentUrl, sourceIsPublic)) {
+                    return@withContext null
                 }
-                .build()
-            httpClientProvider().newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                val contentType = resp.header("Content-Type").orEmpty()
-                if (contentType.contains("svg", ignoreCase = true)) return@runCatching null
-                val body = resp.body
-                val bytes = body.bytes()
-                if (bytes.isEmpty() || bytes.size > MAX_DOWNLOAD_BYTES) return@runCatching null
-                decodeBoundedBitmap(bytes)
+                val isSameOrigin = SafeHttpFetchHelper.isSameOrigin(currentUrl.toString(), pageUrl)
+                val cookieHeader = when {
+                    !isSameOrigin || isPrivate -> null
+                    hops == 0 && !explicitCookieHeader.isNullOrBlank() -> explicitCookieHeader
+                    else -> SafeHttpFetchHelper.cookiesForProfileOnMain(currentUrl.toString(), profileName, isPrivate)
+                }
+                val req = Request.Builder()
+                    .url(currentUrl)
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
+                    )
+                    .apply {
+                        if (!cookieHeader.isNullOrBlank()) {
+                            header("Cookie", cookieHeader)
+                        }
+                    }
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isRedirect) {
+                        val location = resp.header("Location") ?: return@withContext null
+                        val nextUrl = currentUrl.resolve(location) ?: return@withContext null
+                        if (nextUrl.scheme != "http" && nextUrl.scheme != "https") return@withContext null
+                        currentUrl = nextUrl
+                        hops++
+                        return@use
+                    }
+                    if (!resp.isSuccessful) return@withContext null
+                    val contentType = resp.header("Content-Type").orEmpty()
+                    if (contentType.contains("svg", ignoreCase = true)) return@withContext null
+                    val body = resp.body
+                    val bytes = body.byteStream().use { stream ->
+                        SafeHttpFetchHelper.readBoundedBytes(stream, MAX_DOWNLOAD_BYTES, body.contentLength())
+                    } ?: return@withContext null
+                    return@withContext decodeBoundedBitmap(bytes)
+                }
             }
-        }.getOrNull()
+            null
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun decodeDataImageUrl(dataUrl: String): Bitmap? {

@@ -204,28 +204,36 @@ class SessionEngineCoordinator(
     fun resolvePermissionPolicyDecision(
         prompt: SitePermissionPrompt,
         saved: SiteOverrideEntity?
-    ): Boolean? {
-        if (saved == null) return null
-        if (prompt.isGeolocation) {
-            return saved.allowLocation
-        }
-        val allApproved = prompt.resources.all { res ->
-            when (res) {
-                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> saved.allowCamera == true
-                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> saved.allowMic == true
-                PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> saved.allowProtectedMedia == true
-                else -> false
+    ): Boolean? = resolvePermissionPolicyDecisionInternal(prompt, saved)
+
+    companion object {
+        internal fun resolvePermissionPolicyDecisionInternal(
+            prompt: SitePermissionPrompt,
+            saved: SiteOverrideEntity?
+        ): Boolean? {
+            if (saved == null) return null
+            if (prompt.isGeolocation) {
+                return saved.allowLocation
             }
-        }
-        if (allApproved) return true
-        val anyDenied = prompt.resources.any { res ->
-            when (res) {
-                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> saved.allowCamera == false
-                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> saved.allowMic == false
-                PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> saved.allowProtectedMedia == false
-                else -> false
+            if (prompt.resources.isEmpty()) return null
+            val allApproved = prompt.resources.all { res ->
+                when (res) {
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> saved.allowCamera == true
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> saved.allowMic == true
+                    PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> saved.allowProtectedMedia == true
+                    else -> false
+                }
             }
+            if (allApproved) return true
+            val anyDenied = prompt.resources.any { res ->
+                when (res) {
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> saved.allowCamera == false
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> saved.allowMic == false
+                    PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> saved.allowProtectedMedia == false
+                    else -> false
+                }
+            }
+            return if (anyDenied) false else null
         }
-        return if (anyDenied) false else null
     }
 }

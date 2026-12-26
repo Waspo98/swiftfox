@@ -255,9 +255,13 @@ private class RoomSwiftfoxSyncLocalStore(
             zappedRules = zappedRules,
             filterLists = filterLists,
             userscripts = userscripts,
-            localSpaces = allSpaces.filter { it.syncGuid == null },
+            localSpaces = allSpaces.filter {
+                it.syncGuid == null && !SwiftfoxSyncCodec.isZenManagedSpaceId(it.id)
+            },
             zenSpacesCount = zenSpaceIds.size,
-            localEssentials = allEssentials.filter { it.syncGuid == null },
+            localEssentials = allEssentials.filter {
+                it.syncGuid == null && !SwiftfoxSyncCodec.isZenManagedEssentialId(it.id)
+            },
             zenEssentialsCount = allEssentials.count { it.syncGuid != null },
             localPinnedFolders = localPinnedFolders,
             localPinnedTabs = localPinnedTabs,
@@ -325,22 +329,42 @@ private class RoomSwiftfoxSyncLocalStore(
                     db.userscriptDao().upsert(script)
                 }
 
-                if (plan.spacesPlan.upserts.isNotEmpty()) {
-                    db.spaceDao().upsertAll(plan.spacesPlan.upserts)
+                val liveZenSpaceIds = db.spaceDao().getAll()
+                    .asSequence()
+                    .filter { it.syncGuid != null }
+                    .mapTo(mutableSetOf()) { it.id }
+                val safeSpaceUpserts = plan.spacesPlan.upserts.filterNot {
+                    it.id in liveZenSpaceIds || SwiftfoxSyncCodec.isZenManagedSpaceId(it.id)
+                }
+                val safeSpaceDeletes = plan.spacesPlan.deleteIds.filterNot {
+                    it in liveZenSpaceIds || SwiftfoxSyncCodec.isZenManagedSpaceId(it)
+                }
+                if (safeSpaceUpserts.isNotEmpty()) {
+                    db.spaceDao().upsertAll(safeSpaceUpserts)
                 }
                 val fallbackSpaceId = plan.spacesPlan.fallbackSpaceId
-                    ?: db.spaceDao().getAll().firstOrNull { it.id !in plan.spacesPlan.deleteIds }?.id
+                    ?: db.spaceDao().getAll().firstOrNull { it.id !in safeSpaceDeletes }?.id
                     ?: SwiftfoxDatabase.DEFAULT_SPACE_ID
-                for (delSpaceId in plan.spacesPlan.deleteIds) {
+                for (delSpaceId in safeSpaceDeletes) {
                     db.tabDao().reassignSpace(delSpaceId, fallbackSpaceId)
                     db.pinnedFolderDao().deleteBySpace(delSpaceId)
                     db.spaceDao().deleteById(delSpaceId)
                 }
 
-                if (plan.essentialsPlan.upserts.isNotEmpty()) {
-                    db.essentialDao().upsertAll(plan.essentialsPlan.upserts)
+                val liveZenEssentialIds = db.essentialDao().getAll()
+                    .asSequence()
+                    .filter { it.syncGuid != null }
+                    .mapTo(mutableSetOf()) { it.id }
+                val safeEssentialUpserts = plan.essentialsPlan.upserts.filterNot {
+                    it.id in liveZenEssentialIds || SwiftfoxSyncCodec.isZenManagedEssentialId(it.id)
                 }
-                for (delEssId in plan.essentialsPlan.deleteIds) {
+                val safeEssentialDeletes = plan.essentialsPlan.deleteIds.filterNot {
+                    it in liveZenEssentialIds || SwiftfoxSyncCodec.isZenManagedEssentialId(it)
+                }
+                if (safeEssentialUpserts.isNotEmpty()) {
+                    db.essentialDao().upsertAll(safeEssentialUpserts)
+                }
+                for (delEssId in safeEssentialDeletes) {
                     db.tabDao().deleteByEssentialId(delEssId)
                     db.essentialDao().deleteById(delEssId)
                 }

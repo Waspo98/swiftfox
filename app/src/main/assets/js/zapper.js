@@ -720,11 +720,23 @@
     }
   }
 
+  var initialBridgeChannel = window.SwiftfoxIsolatedChannel || window.SwiftfoxNativeChannel;
+  var boundBridgePost =
+    initialBridgeChannel && typeof initialBridgeChannel.postMessage === 'function'
+      ? initialBridgeChannel.postMessage.bind(initialBridgeChannel)
+      : null;
+
   function emitBridge(eventName, payloadObj) {
-    var ch = window.SwiftfoxNativeChannel;
-    if (bridgeToken && ch && typeof ch.postMessage === 'function') {
+    var post = boundBridgePost;
+    if (!post) {
+      var ch = window.SwiftfoxIsolatedChannel || window.SwiftfoxNativeChannel;
+      if (ch && typeof ch.postMessage === 'function') {
+        post = ch.postMessage.bind(ch);
+      }
+    }
+    if (bridgeToken && post) {
       try {
-        ch.postMessage(
+        post(
           JSON.stringify({
             channel: 'zapper',
             token: bridgeToken,

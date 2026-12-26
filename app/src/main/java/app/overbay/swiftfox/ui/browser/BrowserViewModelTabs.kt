@@ -72,7 +72,7 @@ internal fun BrowserViewModel.ensureSessionImpl(tab: BrowserTabUi, context: Cont
             }
         }
     )
-    if (!existed && !tab.isPrivate && _uiState.value.settings.userscriptsEnabled && !proactiveDocStartCacheLoaded) {
+    if (!existed && _uiState.value.settings.userscriptsEnabled && !proactiveDocStartCacheLoaded) {
         syncProactiveDocumentStartUserscripts()
     }
     session.applySurfaceBackground(initialDarkSurface, initialAmoledSurface)
@@ -133,8 +133,10 @@ internal fun BrowserViewModel.applyTabSelectionTransition(
         } else {
             state.overlayBackStack
         },
-        isShieldSheetOpen = if (selectImmediately && dismissAllOverlays) false else state.isShieldSheetOpen,
-        isSiteRulesOpen = if (selectImmediately && dismissAllOverlays) false else state.isSiteRulesOpen,
+        isShieldSheetOpen = if (selectImmediately) false else state.isShieldSheetOpen,
+        isSiteRulesOpen = if (selectImmediately) false else state.isSiteRulesOpen,
+        contextMenuHit = if (selectImmediately) null else state.contextMenuHit,
+        installSheetCandidate = if (selectImmediately) null else state.installSheetCandidate,
         isQrPairingOpen = if (selectImmediately && dismissAllOverlays) false else state.isQrPairingOpen,
         fxaAuthUrl = if (selectImmediately && dismissAllOverlays) null else state.fxaAuthUrl,
         isOmniboxFocused = false,
@@ -145,6 +147,9 @@ internal fun BrowserViewModel.applyTabSelectionTransition(
         externalAppPrompt = if (selectImmediately) null else state.externalAppPrompt,
         httpsErrorPrompt = if (selectImmediately) null else state.httpsErrorPrompt,
         permissionPrompt = if (selectImmediately) null else state.permissionPrompt,
+        sslErrorPrompt = if (selectImmediately) null else state.sslErrorPrompt,
+        httpAuthPrompt = if (selectImmediately) null else state.httpAuthPrompt,
+        jsDialogPrompt = if (selectImmediately) null else state.jsDialogPrompt,
         pendingPinCloseTarget = if (selectImmediately) null else state.pendingPinCloseTarget,
         immediateExternalReturnTabId = if (
             !selectImmediately ||
@@ -184,7 +189,6 @@ internal fun BrowserViewModel.createTabImpl(
         readerExtractJob?.cancel()
         readerExtractJob = null
         readerRequestCounter.incrementAndGet()
-        _uiState.value.permissionPrompt?.let(::denyPromptSilently)
         _uiState.value.activeTabId?.let { prevId ->
             touchTabLastAccessed(prevId)
             pool.getExisting(prevId)?.clearFindMatches()
@@ -213,6 +217,9 @@ internal fun BrowserViewModel.createTabImpl(
                 lastAccessedAt = System.currentTimeMillis(),
                 loadError = null
             )
+            if (selectImmediately) {
+                cancelTabSecurityPrompts(clearAll = true)
+            }
             _uiState.update { state ->
                 applyTabSelectionTransition(
                     state = state,
@@ -291,6 +298,9 @@ internal fun BrowserViewModel.createTabImpl(
         lastAccessedAt = System.currentTimeMillis()
     )
 
+    if (selectImmediately) {
+        cancelTabSecurityPrompts(clearAll = true)
+    }
     _uiState.update { state ->
         val updatedTabs = if (effectivePinned) {
             val spacePinned = state.tabs.filter {
@@ -344,7 +354,10 @@ internal fun BrowserViewModel.selectTabImpl(tabId: String) {
         val prevSession = pool.getExisting(previousActive)
         prevSession?.clearFindMatches()
         if (_uiState.value.zapper.isActive && prevSession != null) {
-            prevSession.evaluateJavascript(app.zapperController.buildStopScript(prevSession.tokens.zapperKey))
+            prevSession.evaluateInIsolatedWorldOrPage(
+                script = app.zapperController.buildStopScript(prevSession.tokens.zapperKey),
+                isStop = true
+            )
         }
         if (prevTab != null && !prevTab.isStartPage) {
             captureThumbnailFor(previousActive)
@@ -368,7 +381,7 @@ internal fun BrowserViewModel.selectTabImpl(tabId: String) {
     readerExtractJob = null
     readerRequestCounter.incrementAndGet()
     if (previousActive != null && previousActive != tabId) {
-        _uiState.value.permissionPrompt?.takeIf { it.tabId == previousActive }?.let { denyPromptSilently(it) }
+        cancelTabSecurityPrompts(clearAll = true)
     }
     _uiState.update { state ->
         val nextActiveSpaceId = if (
@@ -401,6 +414,10 @@ internal fun BrowserViewModel.selectTabImpl(tabId: String) {
             activeOverlay = BrowserOverlay.NONE,
             overlayBackStack = emptyList(),
             isOmniboxFocused = false,
+            isShieldSheetOpen = if (previousActive != tabId) false else state.isShieldSheetOpen,
+            isSiteRulesOpen = if (previousActive != tabId) false else state.isSiteRulesOpen,
+            contextMenuHit = if (previousActive != tabId) null else state.contextMenuHit,
+            installSheetCandidate = if (previousActive != tabId) null else state.installSheetCandidate,
             findInPage = FindInPageState(),
             zapper = ZapperUiState(),
             readerArticle = null,
@@ -408,6 +425,9 @@ internal fun BrowserViewModel.selectTabImpl(tabId: String) {
             externalAppPrompt = if (previousActive != tabId) null else state.externalAppPrompt,
             httpsErrorPrompt = if (previousActive != tabId) null else state.httpsErrorPrompt,
             permissionPrompt = if (previousActive != tabId) null else state.permissionPrompt,
+            sslErrorPrompt = if (previousActive != tabId) null else state.sslErrorPrompt,
+            httpAuthPrompt = if (previousActive != tabId) null else state.httpAuthPrompt,
+            jsDialogPrompt = if (previousActive != tabId) null else state.jsDialogPrompt,
             pendingPinCloseTarget = null,
             immediateExternalReturnTabId = if (tabId != state.immediateExternalReturnTabId) {
                 null
@@ -579,9 +599,7 @@ internal fun BrowserViewModel.closeTabInternal(
     }
     val nextTab = nextActiveId?.let { id -> tabsAfterClose.firstOrNull { it.id == id } }
 
-    if (state.permissionPrompt?.tabId == tabId || state.activeTabId == tabId) {
-        state.permissionPrompt?.let(::denyPromptSilently)
-    }
+    cancelTabSecurityPrompts(tabIds = setOf(tabId), clearAll = state.activeTabId == tabId)
 
     val prevRecentlyClosedIcon = _uiState.value.recentlyClosedTab?.customIcon
     val prevAutoClearedIcons = _uiState.value.recentlyAutoClearedTabs?.allCustomIcons.orEmpty()
@@ -625,9 +643,16 @@ internal fun BrowserViewModel.closeTabInternal(
             readerArticle = if (wasActive) null else current.readerArticle,
             isReaderLoading = if (wasActive) false else current.isReaderLoading,
             findInPage = if (wasActive) FindInPageState() else current.findInPage,
+            isShieldSheetOpen = if (wasActive) false else current.isShieldSheetOpen,
+            isSiteRulesOpen = if (wasActive) false else current.isSiteRulesOpen,
+            contextMenuHit = if (wasActive) null else current.contextMenuHit,
+            installSheetCandidate = if (wasActive) null else current.installSheetCandidate,
             externalAppPrompt = if (current.externalAppPrompt?.tabId == tabId || wasActive) null else current.externalAppPrompt,
             httpsErrorPrompt = if (current.httpsErrorPrompt?.tabId == tabId || wasActive) null else current.httpsErrorPrompt,
             permissionPrompt = if (current.permissionPrompt?.tabId == tabId || wasActive) null else current.permissionPrompt,
+            sslErrorPrompt = if (current.sslErrorPrompt?.tabId == tabId || wasActive) null else current.sslErrorPrompt,
+            httpAuthPrompt = if (current.httpAuthPrompt?.tabId == tabId || wasActive) null else current.httpAuthPrompt,
+            jsDialogPrompt = if (current.jsDialogPrompt?.tabId == tabId || wasActive) null else current.jsDialogPrompt,
             immediateExternalReturnTabId = if (
                 current.immediateExternalReturnTabId == tabId ||
                 (wasActive && nextActiveId != current.immediateExternalReturnTabId)
@@ -774,9 +799,6 @@ internal fun BrowserViewModel.runAutoClearStaleTabsIfNeededImpl(nowMs: Long = Sy
         )
     }
     val activeWasAffected = state.activeTabId != null && state.activeTabId in allAffectedIds
-    if (activeWasAffected || state.permissionPrompt?.tabId in allAffectedIds) {
-        state.permissionPrompt?.let(::denyPromptSilently)
-    }
 
     val exitedPrivateView = state.isPrivateView && !remainingHasPrivate
     val validSpaceId = state.spaces.firstOrNull { it.id == state.activeSpaceId }?.id
@@ -811,6 +833,7 @@ internal fun BrowserViewModel.runAutoClearStaleTabsIfNeededImpl(nowMs: Long = Sy
         emptyList()
     }
 
+    cancelTabSecurityPrompts(tabIds = allAffectedIds, clearAll = activeWasAffected || exitedPrivateView)
     _uiState.update { current ->
         current.copy(
             tabs = updatedTabs,
@@ -830,9 +853,16 @@ internal fun BrowserViewModel.runAutoClearStaleTabsIfNeededImpl(nowMs: Long = Sy
             readerArticle = if (activeWasAffected || exitedPrivateView) null else current.readerArticle,
             isReaderLoading = if (activeWasAffected || exitedPrivateView) false else current.isReaderLoading,
             findInPage = if (activeWasAffected || exitedPrivateView) FindInPageState() else current.findInPage,
+            isShieldSheetOpen = if (activeWasAffected || exitedPrivateView) false else current.isShieldSheetOpen,
+            isSiteRulesOpen = if (activeWasAffected || exitedPrivateView) false else current.isSiteRulesOpen,
+            contextMenuHit = if (activeWasAffected || exitedPrivateView) null else current.contextMenuHit,
+            installSheetCandidate = if (activeWasAffected || exitedPrivateView) null else current.installSheetCandidate,
             externalAppPrompt = if (current.externalAppPrompt?.tabId in allAffectedIds || activeWasAffected || exitedPrivateView) null else current.externalAppPrompt,
             httpsErrorPrompt = if (current.httpsErrorPrompt?.tabId in allAffectedIds || activeWasAffected || exitedPrivateView) null else current.httpsErrorPrompt,
-            permissionPrompt = if (current.permissionPrompt?.tabId in allAffectedIds || activeWasAffected || exitedPrivateView) null else current.permissionPrompt
+            permissionPrompt = if (current.permissionPrompt?.tabId in allAffectedIds || activeWasAffected || exitedPrivateView) null else current.permissionPrompt,
+            sslErrorPrompt = if (current.sslErrorPrompt?.tabId in allAffectedIds || activeWasAffected || exitedPrivateView) null else current.sslErrorPrompt,
+            httpAuthPrompt = if (current.httpAuthPrompt?.tabId in allAffectedIds || activeWasAffected || exitedPrivateView) null else current.httpAuthPrompt,
+            jsDialogPrompt = if (current.jsDialogPrompt?.tabId in allAffectedIds || activeWasAffected || exitedPrivateView) null else current.jsDialogPrompt
         )
     }
 

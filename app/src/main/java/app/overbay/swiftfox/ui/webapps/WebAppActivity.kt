@@ -137,6 +137,18 @@ class WebAppActivity : ComponentActivity() {
                 }
             }
 
+            val shouldAutoEnterPip = state.settings.pictureInPictureEnabled &&
+                (state.isFullscreenVideo || state.isPlayingVideo)
+            LaunchedEffect(shouldAutoEnterPip) {
+                runCatching {
+                    val params = PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(16, 9))
+                        .setAutoEnterEnabled(shouldAutoEnterPip)
+                        .build()
+                    setPictureInPictureParams(params)
+                }
+            }
+
             val isChromeDark = state.settings.themeMode.isDarkActive(isSystemInDarkTheme())
             val brandAppearance = SwiftfoxBrandAppearance(
                 syncInApp = state.settings.syncAppIconInApp,
@@ -242,11 +254,8 @@ class WebAppActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        val state = viewModel.uiState.value
-        val activeVideoPlaying = state.isFullscreenVideo || state.isPlayingVideo
-        if (activeVideoPlaying && state.settings.pictureInPictureEnabled) {
-            enterPwaPip()
-        }
+        // Auto-PiP is driven by PictureInPictureParams.setAutoEnterEnabled (minSdk 31) so
+        // launching Share, File Chooser, Print, Permission, Role, or SAF intents never shrinks into PiP.
     }
 
     override fun onPictureInPictureModeChanged(

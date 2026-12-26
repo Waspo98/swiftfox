@@ -46,7 +46,6 @@ internal fun BrowserViewModel.navigateActiveTabImpl(url: String) {
     readerExtractJob?.cancel()
     readerExtractJob = null
     readerRequestCounter.incrementAndGet()
-    _uiState.value.permissionPrompt?.let(::denyPromptSilently)
     val active = _uiState.value.activeTab ?: createTab(url = url, selectImmediately = true)
     val targetSpaceId = WorkspaceTabResolver.resolveNavigationTabSpaceId(
         activeTab = active,
@@ -70,11 +69,16 @@ internal fun BrowserViewModel.navigateActiveTabImpl(url: String) {
     blockedCountByTab.remove(active.id)
     _activeTabProgress.value = initialProgress
     _activeTabBlockedCount.value = 0
+    cancelTabSecurityPrompts(clearAll = true)
 
     _uiState.update {
         it.copy(
             isOmniboxFocused = false,
             isFoldedSidebarOpen = false,
+            isShieldSheetOpen = false,
+            isSiteRulesOpen = false,
+            contextMenuHit = null,
+            installSheetCandidate = null,
             activeOverlay = BrowserOverlay.NONE,
             overlayBackStack = emptyList(),
             findInPage = FindInPageState(),
@@ -84,6 +88,9 @@ internal fun BrowserViewModel.navigateActiveTabImpl(url: String) {
             externalAppPrompt = null,
             httpsErrorPrompt = null,
             permissionPrompt = null,
+            sslErrorPrompt = null,
+            httpAuthPrompt = null,
+            jsDialogPrompt = null,
             immediateExternalReturnTabId = null,
             isExitConfirmDialogVisible = false
         )
@@ -184,7 +191,19 @@ internal fun BrowserViewModel.openExternalIncomingIntentImpl(intent: Intent?) {
         Intent.ACTION_WEB_SEARCH -> {
             val query = intent.getStringExtra("query").orEmpty()
             if (query.isNotBlank()) {
-                OmniboxEngine.resolveInput(query, _uiState.value.settings)
+                val enqueueRaw = synchronized(incomingIntentLock) {
+                    if (!initialTabsLoaded) {
+                        pendingIncomingIntents += BrowserViewModel.PendingIncomingIntent(
+                            searchQuery = query,
+                            isExternalApp = true
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (enqueueRaw) return
+                OmniboxEngine.resolveInput(query, lastLoadedSettings ?: _uiState.value.settings)
             } else {
                 return
             }
@@ -755,6 +774,7 @@ internal fun BrowserViewModel.confirmInstallWebAppImpl(
             )
         }
     }
+    val activeTab = _uiState.value.activeTab
     viewModelScope.launch {
         val result = app.webAppRepository.installOrUpdateFromCandidate(
             candidate = candidate,
@@ -763,7 +783,10 @@ internal fun BrowserViewModel.confirmInstallWebAppImpl(
             showSlimHeader = showSlimHeader,
             drawBehindStatusBar = drawBehindStatusBar,
             customIconSpec = customIconSpec,
-            pinToHomeScreen = true
+            pinToHomeScreen = true,
+            profileName = activeTab?.let { pool.getExisting(it.id)?.profileName }
+                ?: BrowserSession.DEFAULT_PROFILE_NAME,
+            isPrivate = activeTab?.isPrivate == true
         )
         result.onSuccess { (entity, pinned) ->
             showSnackbar(

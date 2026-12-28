@@ -1916,4 +1916,38 @@ class ToolbarScrollCollapseControllerTest {
         controller.onDragDelta(-4f, 180f, 4000, 1000, 400, enabled = true, forceExpanded = false)
         assertEquals(0f, controller.sanitizeSnapVelocity(220f, 150f), 0.001f)
     }
+
+    @Test
+    fun zeroChromeHeightsKeepWebViewUntranslatedAndFullViewportAcrossCollapse() {
+        for (progress in listOf(0f, 0.25f, 0.5f, 0.75f, 1f)) {
+            assertEquals(
+                0f,
+                computeWebViewTranslationYPx(
+                    topBarHeightPx = 0,
+                    bottomBarHeightPx = 0,
+                    collapseProgress = progress
+                ),
+                0.0001f
+            )
+            assertEquals(
+                ViewportHeightMode.FULL,
+                resolveViewportHeightMode(
+                    topBarHeightPx = 0,
+                    bottomBarHeightPx = 0,
+                    collapseProgress = progress,
+                    expandedViewport = progress > 0f,
+                    keepFullViewportAtRest = true
+                )
+            )
+            assertEquals(
+                ViewportHeightMode.FULL,
+                resolveViewportHeightMode(
+                    topBarHeightPx = 0,
+                    bottomBarHeightPx = 0,
+                    collapseProgress = progress,
+                    expandedViewport = true
+                )
+            )
+        }
+    }
 }

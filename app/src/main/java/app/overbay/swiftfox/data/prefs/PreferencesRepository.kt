@@ -58,6 +58,7 @@ class PreferencesRepository(private val context: Context) {
         val UNFOLDED_TOOLBAR = stringPreferencesKey("unfolded_toolbar")
         val UNFOLDED_SITE_MODE = stringPreferencesKey("unfolded_site_mode")
         val UNFOLDED_SPACES_SIDEBAR = booleanPreferencesKey("unfolded_spaces_sidebar")
+        val UNFOLDED_TOOLBAR_IN_SIDEBAR = booleanPreferencesKey("unfolded_toolbar_in_sidebar")
 
         val SEARCH_ENGINE = stringPreferencesKey("search_engine")
         val CUSTOM_SEARCH_URL = stringPreferencesKey("custom_search_url")
@@ -138,7 +139,9 @@ class PreferencesRepository(private val context: Context) {
                 unfoldedProfile = PostureProfile(
                     toolbarPlacement = unfoldedPlacement,
                     defaultSiteMode = parseEnum(prefs[Keys.UNFOLDED_SITE_MODE], SiteMode.MOBILE),
-                    showSpacesSidebar = prefs[Keys.UNFOLDED_SPACES_SIDEBAR] ?: true
+                    showSpacesSidebar = prefs[Keys.UNFOLDED_SPACES_SIDEBAR] ?: true,
+                    toolbarInSidebar = (prefs[Keys.UNFOLDED_SPACES_SIDEBAR] ?: true) &&
+                        (prefs[Keys.UNFOLDED_TOOLBAR_IN_SIDEBAR] ?: false)
                 ),
                 searchEngine = parseEnum(prefs[Keys.SEARCH_ENGINE], SearchEngineId.GOOGLE),
                 customSearchUrlTemplate = prefs[Keys.CUSTOM_SEARCH_URL]
@@ -289,6 +292,7 @@ class PreferencesRepository(private val context: Context) {
                 }
                 DevicePosture.UNFOLDED -> {
                     it[Keys.UNFOLDED_TOOLBAR] = placement.name
+                    it[Keys.UNFOLDED_TOOLBAR_IN_SIDEBAR] = false
                 }
             }
         }
@@ -304,7 +308,21 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setUnfoldedSpacesSidebar(visible: Boolean) {
-        editSyncedPref { it[Keys.UNFOLDED_SPACES_SIDEBAR] = visible }
+        editSyncedPref {
+            it[Keys.UNFOLDED_SPACES_SIDEBAR] = visible
+            if (!visible) {
+                it[Keys.UNFOLDED_TOOLBAR_IN_SIDEBAR] = false
+            }
+        }
+    }
+
+    suspend fun setUnfoldedToolbarInSidebar(enabled: Boolean) {
+        editSyncedPref {
+            it[Keys.UNFOLDED_TOOLBAR_IN_SIDEBAR] = enabled
+            if (enabled) {
+                it[Keys.UNFOLDED_SPACES_SIDEBAR] = true
+            }
+        }
     }
 
     suspend fun setSearchEngine(engine: SearchEngineId) {
@@ -400,6 +418,8 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.UNFOLDED_TOOLBAR] = synced.unfoldedProfile.toolbarPlacement.name
             it[Keys.UNFOLDED_SITE_MODE] = synced.unfoldedProfile.defaultSiteMode.name
             it[Keys.UNFOLDED_SPACES_SIDEBAR] = synced.unfoldedProfile.showSpacesSidebar
+            it[Keys.UNFOLDED_TOOLBAR_IN_SIDEBAR] = synced.unfoldedProfile.showSpacesSidebar &&
+                synced.unfoldedProfile.toolbarInSidebar
             it[Keys.SEARCH_ENGINE] = synced.searchEngine.name
             it[Keys.CUSTOM_SEARCH_URL] = synced.customSearchUrlTemplate.trim()
             it[Keys.SEARCH_SUGGESTIONS] = synced.searchSuggestionsEnabled

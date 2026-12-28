@@ -656,6 +656,9 @@ internal fun resolveViewportHeightMode(
     expandedViewport: Boolean,
     keepFullViewportAtRest: Boolean = false
 ): ViewportHeightMode {
+    if (topBarHeightPx <= 0 && bottomBarHeightPx <= 0) {
+        return ViewportHeightMode.FULL
+    }
     val isTopOnlyOrShortBottom = topBarHeightPx > 0 && bottomBarHeightPx < topBarHeightPx
     if (!expandedViewport) {
         return if (keepFullViewportAtRest && isTopOnlyOrShortBottom) {

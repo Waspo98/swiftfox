@@ -93,6 +93,7 @@ import app.overbay.swiftfox.ui.components.bottomSafeChrome
 import app.overbay.swiftfox.ui.components.horizontalSafeChromeForEdges
 import app.overbay.swiftfox.ui.components.safeChrome
 import app.overbay.swiftfox.ui.components.topSafeChrome
+import app.overbay.swiftfox.ui.tabs.SidebarToolbarCallbacks
 import app.overbay.swiftfox.ui.tabs.SpacesSidebar
 import app.overbay.swiftfox.ui.tabs.WorkspaceItemCallbacks
 import app.overbay.swiftfox.ui.theme.rememberReduceMotion
@@ -137,6 +138,7 @@ internal fun BrowserShellLayout(
     onToggleWorkspaceSidebar: () -> Unit,
     onToggleUnfoldedRail: () -> Unit,
     onCloseFoldedSidebar: () -> Unit,
+    onExpandFloatingPill: () -> Unit = {},
     onShareActiveTab: () -> Unit,
     onSelectSpace: (String) -> Unit,
     onSelectStartPageSpace: (String) -> Unit = onSelectSpace,
@@ -185,8 +187,23 @@ internal fun BrowserShellLayout(
     val showUnfoldedSidebar = posture == DevicePosture.UNFOLDED && profile.showSpacesSidebar && !state.isInPictureInPicture
     val hideChrome = state.isInPictureInPicture || state.isFullscreenVideo
     val activeTab = state.activeTab
+    val isStartPage = activeTab == null || activeTab.isStartPage
 
-    val hasBottomToolbar = !hideChrome && (placement == ToolbarPlacement.SPLIT || placement == ToolbarPlacement.BOTTOM)
+    val isSidebarToolbarActive = !hideChrome && showUnfoldedSidebar && profile.toolbarInSidebar
+    val isFloatingPillActive = !hideChrome &&
+        !isSidebarToolbarActive &&
+        posture == DevicePosture.UNFOLDED &&
+        placement == ToolbarPlacement.FLOATING_PILL
+    val hasTopToolbar = !hideChrome &&
+        !isSidebarToolbarActive &&
+        !isFloatingPillActive &&
+        (placement == ToolbarPlacement.TOP || (placement == ToolbarPlacement.SPLIT && !isStartPage))
+    val hasBottomToolbar = !hideChrome &&
+        !isSidebarToolbarActive &&
+        !isFloatingPillActive &&
+        (placement == ToolbarPlacement.SPLIT || placement == ToolbarPlacement.BOTTOM)
+    val hasDockedSidebar = showUnfoldedSidebar && !hideChrome
+    val hasSideRail = !hideChrome && !isSidebarToolbarActive && placement == ToolbarPlacement.SIDE_RAIL
     val isFullscreenOverlayOpen = state.activeOverlay != BrowserOverlay.NONE ||
         state.isQrPairingOpen ||
         state.fxaAuthUrl != null ||
@@ -255,13 +272,6 @@ internal fun BrowserShellLayout(
         color = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground
     ) {
-        val isStartPage = activeTab == null || activeTab.isStartPage
-        val hasTopToolbar = !hideChrome && (
-            placement == ToolbarPlacement.TOP ||
-                (placement == ToolbarPlacement.SPLIT && !isStartPage)
-        )
-        val hasDockedSidebar = showUnfoldedSidebar && !hideChrome
-        val hasSideRail = !hideChrome && placement == ToolbarPlacement.SIDE_RAIL
         val barHorizontalInsets = WindowInsets.horizontalSafeChromeForEdges(
             includeStart = !hasDockedSidebar,
             includeEnd = !hasSideRail
@@ -284,7 +294,7 @@ internal fun BrowserShellLayout(
         }
         val sidebarOccupiedWidthDp = if (hasDockedSidebar) {
             (if (state.isUnfoldedRailExpanded) {
-                if (state.windowState.windowWidthDp < 780) 232 else 264
+                if (state.windowState.windowWidthDp < 780) 240 else 264
             } else {
                 72
             }) + sidebarStartInsetDp
@@ -312,7 +322,32 @@ internal fun BrowserShellLayout(
                     onCreatePrivateTab = onCreatePrivateTab,
                     onCreateSpace = onCreateSpace,
                     onDeleteSpace = onDeleteSpace,
-                    itemCallbacks = itemCallbacks
+                    itemCallbacks = itemCallbacks,
+                    showToolbarInSidebar = isSidebarToolbarActive,
+                    toolbarCallbacks = if (isSidebarToolbarActive) {
+                        SidebarToolbarCallbacks(
+                            onFocusOmnibox = { rect ->
+                                onFocusOmniboxFromRect(
+                                    rect,
+                                    OmniboxAnchor.SIDEBAR_OMNIBOX,
+                                    !isStartPage
+                                )
+                            },
+                            onGoBack = onGoBack,
+                            onGoForward = onGoForward,
+                            onReloadOrStop = onReloadOrStop,
+                            onOpenSiteShield = onOpenSiteShield,
+                            onOpenReaderMode = onOpenReaderMode,
+                            onInstallWebApp = onInstallWebApp,
+                            onOpenSettings = onOpenSettings,
+                            hideOmniboxProvider = {
+                                hiddenOmniboxAnchor == OmniboxAnchor.SIDEBAR_OMNIBOX &&
+                                    omniboxMorphProgressProvider() > 0.001f
+                            }
+                        )
+                    } else {
+                        null
+                    }
                 )
             }
 
@@ -359,7 +394,7 @@ internal fun BrowserShellLayout(
                     }
                 },
                 topBar = {
-                    if (!hideChrome) {
+                    if (!hideChrome && !isSidebarToolbarActive && !isFloatingPillActive) {
                         when (placement) {
                             ToolbarPlacement.TOP -> {
                                 FullOmniboxToolbar(
@@ -419,12 +454,14 @@ internal fun BrowserShellLayout(
                                     )
                                 }
                             }
-                            ToolbarPlacement.BOTTOM, ToolbarPlacement.SIDE_RAIL -> Unit
+                            ToolbarPlacement.BOTTOM,
+                            ToolbarPlacement.SIDE_RAIL,
+                            ToolbarPlacement.FLOATING_PILL -> Unit
                         }
                     }
                 },
                 bottomBar = {
-                    if (!hideChrome) {
+                    if (!hideChrome && !isSidebarToolbarActive && !isFloatingPillActive) {
                         when (placement) {
                             ToolbarPlacement.SPLIT -> {
                                 SplitBottomActionBar(
@@ -473,7 +510,9 @@ internal fun BrowserShellLayout(
                                     onSwitchAdjacentTab = onSwitchAdjacentTab
                                 )
                             }
-                            ToolbarPlacement.TOP, ToolbarPlacement.SIDE_RAIL -> Unit
+                            ToolbarPlacement.TOP,
+                            ToolbarPlacement.SIDE_RAIL,
+                            ToolbarPlacement.FLOATING_PILL -> Unit
                         }
                     }
                 },
@@ -533,6 +572,7 @@ internal fun BrowserShellLayout(
                                 historyFlow = historyFlow,
                                 itemCallbacks = itemCallbacks,
                                 addBottomNavInset = !hasBottomToolbar && !hideChrome,
+                                extraBottomPadding = if (isFloatingPillActive) 80.dp else 0.dp,
                                 modifier = Modifier.insetByChromeHeights(chromeHeights)
                             )
                         } else {
@@ -553,8 +593,11 @@ internal fun BrowserShellLayout(
                             )
                         }
 
-                        // Loading progress indicator in Side Rail mode (no top/bottom bar)
-                        if (!hideChrome && placement == ToolbarPlacement.SIDE_RAIL) {
+                        // Loading progress indicator when no top/bottom bar is docked
+                        if (!hideChrome &&
+                            (hasSideRail || isFloatingPillActive || isSidebarToolbarActive) &&
+                            !isStartPage
+                        ) {
                             ToolbarProgressSlot(
                                 isLoading = activeTab?.isLoading == true,
                                 fallbackProgress = activeTab?.progress ?: 0,
@@ -566,7 +609,7 @@ internal fun BrowserShellLayout(
                         }
 
                         // Compact top domain badge when Side Rail placement is active on unfolded display
-                        if (!hideChrome && placement == ToolbarPlacement.SIDE_RAIL && activeTab != null && !activeTab.isStartPage) {
+                        if (hasSideRail && activeTab != null && !activeTab.isStartPage) {
                             val sideRailBadgeBounds = remember { BoundsHolder() }
                             val sideRailBadgeEnabled by remember {
                                 derivedStateOf { toolbarCollapseProgressProvider() < 0.5f }
@@ -651,6 +694,38 @@ internal fun BrowserShellLayout(
                             }
                         }
 
+                        // Unfolded Floating Bottom Pill overlay (topBarH == 0, bottomBarH == 0 -> zero WebView resize/overscroll)
+                        if (isFloatingPillActive && !state.zapper.isActive) {
+                            FloatingBottomPillBar(
+                                state = state,
+                                collapseProgressProvider = toolbarCollapseProgressProvider,
+                                hideUrlPillProvider = {
+                                    hiddenOmniboxAnchor == OmniboxAnchor.FLOATING_PILL &&
+                                        omniboxMorphProgressProvider() > 0.001f
+                                },
+                                showSidebarToggle = !showUnfoldedSidebar,
+                                onToggleSidebar = onToggleWorkspaceSidebar,
+                                onFocusOmnibox = { rect ->
+                                    onFocusOmniboxFromRect(rect, OmniboxAnchor.FLOATING_PILL, true)
+                                },
+                                onExpandFloatingPill = onExpandFloatingPill,
+                                onGoBack = onGoBack,
+                                onGoForward = onGoForward,
+                                onReloadOrStop = onReloadOrStop,
+                                onOpenReaderMode = onOpenReaderMode,
+                                onInstallWebApp = onInstallWebApp,
+                                onOpenSiteShield = onOpenSiteShield,
+                                onOpenSettings = onOpenSettings,
+                                onOpenTabSwitcher = onOpenTabSwitcher,
+                                onSwitchAdjacentTab = onSwitchAdjacentTab,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .windowInsetsPadding(WindowInsets.bottomSafeChrome)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                            )
+                        }
+
                         val loadError = activeTab?.loadError
                         if (!hideChrome &&
                             loadError != null &&
@@ -671,7 +746,12 @@ internal fun BrowserShellLayout(
                                             Modifier
                                         }
                                     )
-                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                                    .padding(
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                        top = 12.dp,
+                                        bottom = if (isFloatingPillActive) 80.dp else 12.dp
+                                    )
                             )
                         }
 
@@ -742,7 +822,7 @@ internal fun BrowserShellLayout(
             )
 
             // Unfolded right-edge ergonomic Side Rail
-            if (!hideChrome && placement == ToolbarPlacement.SIDE_RAIL) {
+            if (hasSideRail) {
                 ErgonomicSideRail(
                     state = state,
                     hideSearchButtonProvider = {

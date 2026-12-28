@@ -14,6 +14,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -93,6 +95,7 @@ import app.overbay.swiftfox.ui.browser.BrowserOverlay
 import app.overbay.swiftfox.ui.browser.BrowserUiState
 import app.overbay.swiftfox.ui.browser.BrowserViewModel
 import app.overbay.swiftfox.ui.components.SwiftfoxSegmentedControl
+import app.overbay.swiftfox.ui.components.SwiftfoxSelectablePill
 import app.overbay.swiftfox.ui.theme.SwiftfoxAppIcon
 import app.overbay.swiftfox.ui.theme.SwiftfoxBrand
 import app.overbay.swiftfox.ui.theme.rememberReduceMotion
@@ -432,103 +435,150 @@ internal fun LazyListScope.appearanceSettingsItems(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 internal fun LazyListScope.foldableLayoutSettingsItems(
     state: BrowserUiState,
     viewModel: BrowserViewModel
 ) {
     val settings = state.settings
     val isUnfolded = state.windowState.posture == DevicePosture.UNFOLDED
+    val supportsLargeDisplay = state.windowState.supportsLargeDisplay
 
-    item(key = "foldable_status", contentType = "status_banner") {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-            modifier = Modifier
-                .widthIn(max = SettingsMaxContentWidth)
-                .fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+    if (supportsLargeDisplay) {
+        item(key = "foldable_status", contentType = "status_banner") {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .widthIn(max = SettingsMaxContentWidth)
+                    .fillMaxWidth()
             ) {
-                Icon(
-                    imageVector = if (isUnfolded) Icons.Rounded.TabletAndroid else Icons.Rounded.Smartphone,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (isUnfolded) "Unfolded · Large display active" else "Folded · Cover screen active",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isUnfolded) Icons.Rounded.TabletAndroid else Icons.Rounded.Smartphone,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
                     )
-                    Text(
-                        text = "Folded and unfolded screens keep independent toolbar and site defaults.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isUnfolded) "Unfolded · Large display active" else "Folded · Cover screen active",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "Folded and unfolded screens keep independent toolbar and site defaults.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val foldedSection: LazyListScope.() -> Unit = {
+        item(key = "foldable_folded", contentType = "settings_section") {
+            val foldedPlacements = remember { ToolbarPlacement.entries.filterNot { it.unfoldedOnly } }
+            SettingsSection(
+                title = if (supportsLargeDisplay) "Folded · Cover Screen" else "Layout"
+            ) {
+                SettingGroup(label = "Toolbar placement") {
+                    SwiftfoxSegmentedControl(
+                        options = foldedPlacements,
+                        selected = settings.foldedProfile.toolbarPlacement,
+                        onSelect = { viewModel.setToolbarPlacement(DevicePosture.FOLDED, it) },
+                        labelFor = { it.label }
+                    )
+                }
+                SettingGroup(label = "Default site view") {
+                    SwiftfoxSegmentedControl(
+                        options = SiteMode.entries,
+                        selected = settings.foldedProfile.defaultSiteMode,
+                        onSelect = { viewModel.setDefaultSiteMode(DevicePosture.FOLDED, it) },
+                        labelFor = { it.label },
+                        iconFor = { mode ->
+                            if (mode == SiteMode.DESKTOP) Icons.Rounded.DesktopWindows else Icons.Rounded.Smartphone
+                        }
                     )
                 }
             }
         }
     }
 
-    item(key = "foldable_folded", contentType = "settings_section") {
-        val foldedPlacements = remember { ToolbarPlacement.entries.filterNot { it.unfoldedOnly } }
-        SettingsSection(title = "Folded · Cover Screen") {
-            SettingGroup(label = "Toolbar placement") {
-                SwiftfoxSegmentedControl(
-                    options = foldedPlacements,
-                    selected = settings.foldedProfile.toolbarPlacement,
-                    onSelect = { viewModel.setToolbarPlacement(DevicePosture.FOLDED, it) },
-                    labelFor = { it.label }
-                )
-            }
-            SettingGroup(label = "Default site view") {
-                SwiftfoxSegmentedControl(
-                    options = SiteMode.entries,
-                    selected = settings.foldedProfile.defaultSiteMode,
-                    onSelect = { viewModel.setDefaultSiteMode(DevicePosture.FOLDED, it) },
-                    labelFor = { it.label },
-                    iconFor = { mode ->
-                        if (mode == SiteMode.DESKTOP) Icons.Rounded.DesktopWindows else Icons.Rounded.Smartphone
+    val unfoldedSection: LazyListScope.() -> Unit = {
+        item(key = "foldable_unfolded", contentType = "settings_section") {
+            val isSidebarToolbarActive = settings.unfoldedProfile.showSpacesSidebar &&
+                settings.unfoldedProfile.toolbarInSidebar
+            SettingsSection(title = "Unfolded · Large Display") {
+                SettingGroup(label = "Toolbar placement") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.selectableGroup()
+                    ) {
+                        ToolbarPlacement.entries.forEach { option ->
+                            SwiftfoxSelectablePill(
+                                label = option.label,
+                                selected = !isSidebarToolbarActive &&
+                                    settings.unfoldedProfile.toolbarPlacement == option,
+                                onClick = { viewModel.setToolbarPlacement(DevicePosture.UNFOLDED, option) }
+                            )
+                        }
                     }
+                    if (isSidebarToolbarActive) {
+                        Text(
+                            text = "Omnibox in sidebar is active — tap any option to switch back.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                }
+                SettingGroup(label = "Default site view") {
+                    SwiftfoxSegmentedControl(
+                        options = SiteMode.entries,
+                        selected = settings.unfoldedProfile.defaultSiteMode,
+                        onSelect = { viewModel.setDefaultSiteMode(DevicePosture.UNFOLDED, it) },
+                        labelFor = { it.label },
+                        iconFor = { mode ->
+                            if (mode == SiteMode.DESKTOP) Icons.Rounded.DesktopWindows else Icons.Rounded.Smartphone
+                        }
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                SettingsSwitchRow(
+                    title = "Spaces sidebar",
+                    subtitle = "Show collapsible Zen-style vertical Spaces rail on large displays",
+                    checked = settings.unfoldedProfile.showSpacesSidebar,
+                    onCheckedChange = { viewModel.setUnfoldedSpacesSidebar(it) }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                SettingsSwitchRow(
+                    title = "Omnibox in sidebar",
+                    subtitle = "Move the URL bar and navigation into the Spaces sidebar for smooth sticky-header scrolling",
+                    checked = isSidebarToolbarActive,
+                    onCheckedChange = { viewModel.setUnfoldedToolbarInSidebar(it) }
                 )
             }
         }
     }
 
-    item(key = "foldable_unfolded", contentType = "settings_section") {
-        SettingsSection(title = "Unfolded · Large Display") {
-            SettingGroup(label = "Toolbar placement") {
-                SwiftfoxSegmentedControl(
-                    options = ToolbarPlacement.entries,
-                    selected = settings.unfoldedProfile.toolbarPlacement,
-                    onSelect = { viewModel.setToolbarPlacement(DevicePosture.UNFOLDED, it) },
-                    labelFor = { it.label }
-                )
-            }
-            SettingGroup(label = "Default site view") {
-                SwiftfoxSegmentedControl(
-                    options = SiteMode.entries,
-                    selected = settings.unfoldedProfile.defaultSiteMode,
-                    onSelect = { viewModel.setDefaultSiteMode(DevicePosture.UNFOLDED, it) },
-                    labelFor = { it.label },
-                    iconFor = { mode ->
-                        if (mode == SiteMode.DESKTOP) Icons.Rounded.DesktopWindows else Icons.Rounded.Smartphone
-                    }
-                )
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            SettingsSwitchRow(
-                title = "Spaces sidebar",
-                subtitle = "Show collapsible Zen-style vertical Spaces rail on large displays",
-                checked = settings.unfoldedProfile.showSpacesSidebar,
-                onCheckedChange = { viewModel.setUnfoldedSpacesSidebar(it) }
-            )
+    if (supportsLargeDisplay) {
+        if (isUnfolded) {
+            unfoldedSection()
+            foldedSection()
+        } else {
+            foldedSection()
+            unfoldedSection()
         }
+    } else {
+        foldedSection()
     }
 
     item(key = "foldable_scroll", contentType = "settings_section") {

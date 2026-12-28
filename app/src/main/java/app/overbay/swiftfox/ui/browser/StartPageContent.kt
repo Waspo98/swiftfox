@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -114,6 +115,7 @@ fun StartPageContent(
         onRemoveEssential = onRemoveEssential
     ),
     addBottomNavInset: Boolean = false,
+    extraBottomPadding: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
     val dialogState = remember { StartPageDialogState() }
@@ -859,6 +861,9 @@ fun StartPageContent(
             }
             if (addBottomNavInset) {
                 Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.bottomSafeChrome))
+            }
+            if (extraBottomPadding > 0.dp) {
+                Spacer(modifier = Modifier.height(extraBottomPadding))
             }
         }
     }

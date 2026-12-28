@@ -61,7 +61,8 @@ enum class ToolbarPlacement(val label: String, val unfoldedOnly: Boolean = false
     TOP("Top"),
     BOTTOM("Bottom"),
     SPLIT("Split"),
-    SIDE_RAIL("Side Rail", unfoldedOnly = true)
+    SIDE_RAIL("Side Rail", unfoldedOnly = true),
+    FLOATING_PILL("Floating Pill", unfoldedOnly = true)
 }
 
 enum class SiteMode(val label: String) {
@@ -210,7 +211,8 @@ enum class TabAutoClearDuration(
 data class PostureProfile(
     val toolbarPlacement: ToolbarPlacement,
     val defaultSiteMode: SiteMode,
-    val showSpacesSidebar: Boolean = false
+    val showSpacesSidebar: Boolean = false,
+    val toolbarInSidebar: Boolean = false
 )
 
 data class BrowserSettings(

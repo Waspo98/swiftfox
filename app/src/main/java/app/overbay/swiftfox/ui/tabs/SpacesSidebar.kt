@@ -65,6 +65,8 @@ fun SpacesSidebar(
     onCreateSpace: (String, String) -> Unit,
     onDeleteSpace: (String) -> Unit,
     itemCallbacks: WorkspaceItemCallbacks = WorkspaceItemCallbacks(onDeleteSpace = onDeleteSpace),
+    showToolbarInSidebar: Boolean = false,
+    toolbarCallbacks: SidebarToolbarCallbacks? = null,
     modifier: Modifier = Modifier
 ) {
     val dialogState = remember { SpacesSidebarDialogState() }
@@ -94,7 +96,7 @@ fun SpacesSidebar(
             .asPaddingValues()
             .calculateStartPadding(layoutDirection)
     }
-    val expandedWidth = if (state.windowState.windowWidthDp < 780) 232.dp else 264.dp
+    val expandedWidth = if (state.windowState.windowWidthDp < 780) 240.dp else 264.dp
     val collapsedWidth = 72.dp
     val expandProgressState = animateFloatAsState(
         targetValue = if (isEffectiveExpanded) 1f else 0f,
@@ -212,7 +214,9 @@ fun SpacesSidebar(
                 onLongPressFolder = { dialogState.actionFolder = it },
                 onLongPressTab = { dialogState.actionTab = it },
                 onLongPressZenPinned = { dialogState.actionZenPinned = it },
-                itemCallbacks = itemCallbacks
+                itemCallbacks = itemCallbacks,
+                showToolbarInSidebar = showToolbarInSidebar,
+                toolbarCallbacks = toolbarCallbacks
             )
         }
     }

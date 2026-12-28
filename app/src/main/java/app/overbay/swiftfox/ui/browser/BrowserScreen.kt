@@ -217,13 +217,30 @@ fun BrowserScreen(
         activeProfile.toolbarPlacement
     }
     val hideChrome = state.isInPictureInPicture || state.isFullscreenVideo
+    val isSidebarToolbarActive = !hideChrome &&
+        posture == DevicePosture.UNFOLDED &&
+        activeProfile.showSpacesSidebar &&
+        activeProfile.toolbarInSidebar
+    val isFloatingPillActive = !hideChrome &&
+        !isSidebarToolbarActive &&
+        posture == DevicePosture.UNFOLDED &&
+        effectivePlacement == ToolbarPlacement.FLOATING_PILL
     val hasBottomToolbar = !hideChrome &&
+        !isSidebarToolbarActive &&
+        !isFloatingPillActive &&
         (effectivePlacement == ToolbarPlacement.SPLIT || effectivePlacement == ToolbarPlacement.BOTTOM)
-    val isAnyFullscreenOverlayOpen = state.activeOverlay != BrowserOverlay.NONE ||
+    val isNonOmniboxFullscreenOverlayOpen = state.activeOverlay != BrowserOverlay.NONE ||
         state.isQrPairingOpen ||
         state.fxaAuthUrl != null ||
-        state.readerArticle != null ||
+        state.readerArticle != null
+    val isAnyFullscreenOverlayOpen = isNonOmniboxFullscreenOverlayOpen ||
         state.isOmniboxFocused
+
+    var omniboxLaunchContext by remember { mutableStateOf<OmniboxLaunchContext?>(null) }
+    var omniboxClosedByNavigation by remember { mutableStateOf(false) }
+    var isOmniboxFadeOnlyExit by remember { mutableStateOf(false) }
+    val omniboxProgress = remember { Animatable(if (state.isOmniboxFocused) 1f else 0f) }
+    var isOmniboxMounted by remember { mutableStateOf(state.isOmniboxFocused) }
 
     val density = LocalDensity.current
     val collapseScope = rememberCoroutineScope()
@@ -247,11 +264,16 @@ fun BrowserScreen(
         )
     }
 
+    val keepFloatingPillCollapsedForOmnibox = isFloatingPillActive &&
+        (state.isOmniboxFocused || isOmniboxMounted) &&
+        omniboxLaunchContext?.fromCollapsedFloatingPill == true
     val forceExpandToolbars = hideChrome ||
+        isSidebarToolbarActive ||
         !state.settings.hideToolbarsOnScroll ||
         activeTab == null ||
         activeTab.isStartPage ||
-        isAnyFullscreenOverlayOpen ||
+        isNonOmniboxFullscreenOverlayOpen ||
+        (state.isOmniboxFocused && !keepFloatingPillCollapsedForOmnibox) ||
         state.isShieldSheetOpen ||
         state.isSiteRulesOpen ||
         state.isFoldedSidebarOpen ||
@@ -365,13 +387,9 @@ fun BrowserScreen(
         )
     }
 
-    var omniboxLaunchContext by remember { mutableStateOf<OmniboxLaunchContext?>(null) }
-    var omniboxClosedByNavigation by remember { mutableStateOf(false) }
-    var isOmniboxFadeOnlyExit by remember { mutableStateOf(false) }
-    val omniboxProgress = remember { Animatable(if (state.isOmniboxFocused) 1f else 0f) }
-    var isOmniboxMounted by remember { mutableStateOf(state.isOmniboxFocused) }
     val currentActiveTabForOmnibox by rememberUpdatedState(activeTab)
     val currentPlacementForOmnibox by rememberUpdatedState(effectivePlacement)
+    val currentToolbarInSidebarForOmnibox by rememberUpdatedState(isSidebarToolbarActive)
     val currentOverlayForOmnibox by rememberUpdatedState(state.activeOverlay)
 
     LaunchedEffect(state.windowState) {
@@ -406,6 +424,8 @@ fun BrowserScreen(
                 launchCtx.tabId == liveTab?.id &&
                 launchCtx.wasStartPage == liveIsStartPage &&
                 launchCtx.placement == currentPlacementForOmnibox &&
+                launchCtx.toolbarInSidebar == currentToolbarInSidebarForOmnibox &&
+                launchCtx.fromCollapsedFloatingPill == (collapseBridge.renderedProgress >= 0.5f) &&
                 currentOverlayForOmnibox == BrowserOverlay.NONE
             isOmniboxFadeOnlyExit = !canReverseMorph
             if (reduceMotion) {
@@ -465,7 +485,10 @@ fun BrowserScreen(
                         anchor = anchor,
                         tabId = tab?.id,
                         wasStartPage = tab == null || tab.isStartPage,
-                        placement = effectivePlacement
+                        placement = effectivePlacement,
+                        toolbarInSidebar = isSidebarToolbarActive,
+                        fromCollapsedFloatingPill = anchor == OmniboxAnchor.FLOATING_PILL &&
+                            collapseBridge.renderedProgress >= 0.5f
                     )
                 } else {
                     null
@@ -480,7 +503,10 @@ fun BrowserScreen(
                         anchor = anchor,
                         tabId = tab?.id,
                         wasStartPage = tab == null || tab.isStartPage,
-                        placement = effectivePlacement
+                        placement = effectivePlacement,
+                        toolbarInSidebar = isSidebarToolbarActive,
+                        fromCollapsedFloatingPill = anchor == OmniboxAnchor.FLOATING_PILL &&
+                            collapseBridge.renderedProgress >= 0.5f
                     )
                 } else {
                     null
@@ -506,6 +532,7 @@ fun BrowserScreen(
             onToggleWorkspaceSidebar = { viewModel.toggleWorkspaceSidebar() },
             onToggleUnfoldedRail = { viewModel.toggleUnfoldedRailExpanded() },
             onCloseFoldedSidebar = { viewModel.setFoldedSidebarOpen(false) },
+            onExpandFloatingPill = { animateCollapseTo(0f) },
             onShareActiveTab = {
                 viewModel.setFoldedSidebarOpen(false)
                 viewModel.getCleanSharePayload()?.let { (clean, count) ->
@@ -1243,7 +1270,7 @@ fun BrowserScreen(
             activeOverlay = state.activeOverlay,
             isAnyFullscreenOverlayOpen = isAnyFullscreenOverlayOpen,
             zapperActive = state.zapper.isActive,
-            hasBottomToolbar = hasBottomToolbar,
+            hasBottomToolbar = hasBottomToolbar || isFloatingPillActive,
             collapseProgressProvider = { collapseBridge.progressState.floatValue },
             modifier = Modifier.align(Alignment.BottomCenter)
         )
@@ -1255,7 +1282,9 @@ private data class OmniboxLaunchContext(
     val anchor: OmniboxAnchor,
     val tabId: String?,
     val wasStartPage: Boolean,
-    val placement: ToolbarPlacement
+    val placement: ToolbarPlacement,
+    val toolbarInSidebar: Boolean,
+    val fromCollapsedFloatingPill: Boolean = false
 )
 
 @Composable

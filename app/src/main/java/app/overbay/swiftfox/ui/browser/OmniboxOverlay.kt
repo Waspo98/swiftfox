@@ -103,7 +103,9 @@ enum class OmniboxAnchor {
     TOP_BAR,
     BOTTOM_BAR,
     SIDE_RAIL_BADGE,
-    SIDE_RAIL_BUTTON
+    SIDE_RAIL_BUTTON,
+    FLOATING_PILL,
+    SIDEBAR_OMNIBOX
 }
 
 /**

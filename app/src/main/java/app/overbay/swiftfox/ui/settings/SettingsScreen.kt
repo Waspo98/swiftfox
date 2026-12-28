@@ -162,7 +162,12 @@ fun SettingsScreen(
                 windowInsets = WindowInsets.topAppBarSafeChrome,
                 title = {
                     Text(
-                        text = activeCategory?.title ?: "Settings",
+                        text = when {
+                            activeCategory == SettingsCategory.FOLDABLE_LAYOUT &&
+                                !state.windowState.supportsLargeDisplay -> "Layout"
+                            activeCategory != null -> activeCategory.title
+                            else -> "Settings"
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -304,8 +309,12 @@ fun SettingsScreen(
                                 )
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                                 SettingsNavigationRow(
-                                    title = SettingsCategory.FOLDABLE_LAYOUT.title,
-                                    subtitle = foldableSummary(state.settings),
+                                    title = if (state.windowState.supportsLargeDisplay) {
+                                        SettingsCategory.FOLDABLE_LAYOUT.title
+                                    } else {
+                                        "Layout"
+                                    },
+                                    subtitle = foldableSummary(state.settings, state.windowState.supportsLargeDisplay),
                                     icon = Icons.Rounded.DashboardCustomize,
                                     onClick = { viewModel.setSettingsCategory(SettingsCategory.FOLDABLE_LAYOUT) }
                                 )
@@ -525,9 +534,20 @@ private fun appearanceSummary(settings: BrowserSettings): String = buildList {
     }
 }.joinToString(" · ")
 
-private fun foldableSummary(settings: BrowserSettings): String =
-    "Folded: ${settings.foldedProfile.toolbarPlacement.label} / ${settings.foldedProfile.defaultSiteMode.label} · " +
-        "Unfolded: ${settings.unfoldedProfile.toolbarPlacement.label} / ${settings.unfoldedProfile.defaultSiteMode.label}"
+private fun foldableSummary(settings: BrowserSettings, supportsLargeDisplay: Boolean): String {
+    if (!supportsLargeDisplay) {
+        return "${settings.foldedProfile.toolbarPlacement.label} toolbar · ${settings.foldedProfile.defaultSiteMode.label}"
+    }
+    val unfoldedToolbarLabel = if (settings.unfoldedProfile.showSpacesSidebar &&
+        settings.unfoldedProfile.toolbarInSidebar
+    ) {
+        "Sidebar"
+    } else {
+        settings.unfoldedProfile.toolbarPlacement.label
+    }
+    return "Folded: ${settings.foldedProfile.toolbarPlacement.label} / ${settings.foldedProfile.defaultSiteMode.label} · " +
+        "Unfolded: $unfoldedToolbarLabel / ${settings.unfoldedProfile.defaultSiteMode.label}"
+}
 
 private fun tabsWorkspacesSummary(settings: BrowserSettings): String = buildList {
     val autoClearPart = if (settings.tabAutoClearDuration.durationMs == null) {

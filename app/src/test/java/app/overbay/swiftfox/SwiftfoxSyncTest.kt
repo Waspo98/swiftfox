@@ -1244,4 +1244,47 @@ class SwiftfoxSyncTest {
             )
         )
     }
+
+    @Test
+    fun floatingPillAndSidebarToolbarRoundTripAndSanitizeOnSync() {
+        val custom = BrowserSettings(
+            foldedProfile = PostureProfile(
+                toolbarPlacement = ToolbarPlacement.FLOATING_PILL,
+                defaultSiteMode = SiteMode.MOBILE,
+                showSpacesSidebar = false,
+                toolbarInSidebar = true
+            ),
+            unfoldedProfile = PostureProfile(
+                toolbarPlacement = ToolbarPlacement.FLOATING_PILL,
+                defaultSiteMode = SiteMode.DESKTOP,
+                showSpacesSidebar = true,
+                toolbarInSidebar = true
+            )
+        )
+
+        val encoded = SwiftfoxSyncCodec.encodeSettingsRecord(custom, updatedAt = 9000L)
+        val decoded = SwiftfoxSyncCodec.decodeRecord(SwiftfoxSyncCodec.SETTINGS_BSO_ID, encoded)
+            as SwiftfoxSyncCodec.DecodedSwiftfoxRecord.Settings
+
+        // Folded profile sanitizes unfolded-only placement and sidebar toolbar flag
+        assertEquals(ToolbarPlacement.SPLIT, decoded.settings.foldedProfile.toolbarPlacement)
+        assertFalse(decoded.settings.foldedProfile.toolbarInSidebar)
+        // Unfolded profile preserves both Floating Pill and Sidebar Toolbar when sidebar is enabled
+        assertEquals(ToolbarPlacement.FLOATING_PILL, decoded.settings.unfoldedProfile.toolbarPlacement)
+        assertTrue(decoded.settings.unfoldedProfile.showSpacesSidebar)
+        assertTrue(decoded.settings.unfoldedProfile.toolbarInSidebar)
+
+        // When unfolded Spaces sidebar is disabled, toolbarInSidebar sanitizes to false
+        val noSidebar = custom.copy(
+            unfoldedProfile = custom.unfoldedProfile.copy(
+                showSpacesSidebar = false,
+                toolbarInSidebar = true
+            )
+        )
+        val encodedNoSidebar = SwiftfoxSyncCodec.encodeSettingsRecord(noSidebar, updatedAt = 9500L)
+        val decodedNoSidebar = SwiftfoxSyncCodec.decodeRecord(SwiftfoxSyncCodec.SETTINGS_BSO_ID, encodedNoSidebar)
+            as SwiftfoxSyncCodec.DecodedSwiftfoxRecord.Settings
+        assertFalse(decodedNoSidebar.settings.unfoldedProfile.showSpacesSidebar)
+        assertFalse(decodedNoSidebar.settings.unfoldedProfile.toolbarInSidebar)
+    }
 }

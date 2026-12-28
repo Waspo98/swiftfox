@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import app.overbay.swiftfox.data.db.SiteOverrideEntity
 import app.overbay.swiftfox.data.db.ZappedRuleEntity
 import app.overbay.swiftfox.data.prefs.BrowserSettings
+import app.overbay.swiftfox.data.prefs.DevicePosture
 import app.overbay.swiftfox.data.prefs.SiteMode
 import app.overbay.swiftfox.data.prefs.ThemeMode
 import app.overbay.swiftfox.features.darkreader.DarkReaderConfig
@@ -382,9 +383,25 @@ fun QuickActionsSection(
                     Text(
                         text = if (isWebPage) {
                             val lockLabel = if (activeTab.isSecureHttps) "HTTPS" else "HTTP"
-                            "${activeTab.displayHost} · $lockLabel · ${state.windowState.posture.label}"
+                            if (state.windowState.supportsLargeDisplay) {
+                                "${activeTab.displayHost} · $lockLabel · ${state.windowState.posture.label}"
+                            } else {
+                                "${activeTab.displayHost} · $lockLabel"
+                            }
                         } else {
-                            "${state.windowState.posture.label} · ${state.activeProfile.toolbarPlacement.label} bar"
+                            val isSidebarToolbar = state.windowState.posture == DevicePosture.UNFOLDED &&
+                                state.activeProfile.showSpacesSidebar &&
+                                state.activeProfile.toolbarInSidebar
+                            val activeToolbarLabel = if (isSidebarToolbar) {
+                                "Sidebar"
+                            } else {
+                                "${state.activeProfile.toolbarPlacement.label} bar"
+                            }
+                            if (state.windowState.supportsLargeDisplay) {
+                                "${state.windowState.posture.label} · $activeToolbarLabel"
+                            } else {
+                                activeToolbarLabel
+                            }
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

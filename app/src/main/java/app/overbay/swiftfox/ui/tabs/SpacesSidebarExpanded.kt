@@ -100,7 +100,9 @@ internal fun ColumnScope.UnifiedSpacesSidebarContent(
     onLongPressFolder: (PinnedFolderEntity) -> Unit,
     onLongPressTab: (BrowserTabUi) -> Unit,
     onLongPressZenPinned: (ZenPinnedItemEntity) -> Unit,
-    itemCallbacks: WorkspaceItemCallbacks
+    itemCallbacks: WorkspaceItemCallbacks,
+    showToolbarInSidebar: Boolean = false,
+    toolbarCallbacks: SidebarToolbarCallbacks? = null
 ) {
     val foxColors = LocalSwiftfoxColors.current
     val brandAppearance = LocalSwiftfoxBrandAppearance.current
@@ -272,6 +274,16 @@ internal fun ColumnScope.UnifiedSpacesSidebarContent(
             }
         }
     )
+
+    // Optional Zen-style single-toolbar section embedded directly inside the docked sidebar
+    if (showToolbarInSidebar && !isOverlayDrawer && toolbarCallbacks != null) {
+        MorphingSidebarToolbarSection(
+            state = state,
+            expandProgressProvider = expandProgressProvider,
+            expandedContentWidthDp = expandedContentWidthDp,
+            callbacks = toolbarCallbacks
+        )
+    }
 
     // Active reorder mode banner for list/grid sections
     val isVerticalListReordering = reorderMode == SidebarReorderMode.ESSENTIALS ||

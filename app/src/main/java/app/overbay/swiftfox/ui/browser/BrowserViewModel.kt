@@ -460,6 +460,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         prefs.setUnfoldedSpacesSidebar(visible)
     }
 
+    fun setUnfoldedToolbarInSidebar(enabled: Boolean) = viewModelScope.launch {
+        prefs.setUnfoldedToolbarInSidebar(enabled)
+    }
+
     fun setSearchEngine(engine: SearchEngineId) = viewModelScope.launch { prefs.setSearchEngine(engine) }
     fun setCustomSearchUrlTemplate(template: String) = viewModelScope.launch { prefs.setCustomSearchUrlTemplate(template) }
     fun setSearchSuggestionsEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setSearchSuggestionsEnabled(enabled) }

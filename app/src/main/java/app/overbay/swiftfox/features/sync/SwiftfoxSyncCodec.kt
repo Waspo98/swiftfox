@@ -260,6 +260,10 @@ object SwiftfoxSyncCodec {
             put("unfoldedToolbar", JsonPrimitive(settings.unfoldedProfile.toolbarPlacement.name))
             put("unfoldedSiteMode", JsonPrimitive(settings.unfoldedProfile.defaultSiteMode.name))
             put("unfoldedSpacesSidebar", JsonPrimitive(settings.unfoldedProfile.showSpacesSidebar))
+            put(
+                "unfoldedToolbarInSidebar",
+                JsonPrimitive(settings.unfoldedProfile.showSpacesSidebar && settings.unfoldedProfile.toolbarInSidebar)
+            )
             put("searchEngine", JsonPrimitive(settings.searchEngine.name))
             put("customSearchUrlTemplate", JsonPrimitive(settings.customSearchUrlTemplate.trim()))
             put("searchSuggestionsEnabled", JsonPrimitive(settings.searchSuggestionsEnabled))
@@ -572,6 +576,8 @@ object SwiftfoxSyncCodec {
         val defaults = BrowserSettings()
         val rawFoldedToolbar = parseEnum(stringOrNull(data["foldedToolbar"]), defaults.foldedProfile.toolbarPlacement)
         val foldedToolbar = if (rawFoldedToolbar.unfoldedOnly) ToolbarPlacement.SPLIT else rawFoldedToolbar
+        val unfoldedSpacesSidebar = boolOrNull(data["unfoldedSpacesSidebar"])
+            ?: defaults.unfoldedProfile.showSpacesSidebar
         val rawLineHeight = doubleOrNull(data["readerLineHeight"])?.toFloat() ?: defaults.readerLineHeight
 
         val settings = defaults.copy(
@@ -622,8 +628,9 @@ object SwiftfoxSyncCodec {
                     stringOrNull(data["unfoldedSiteMode"]),
                     defaults.unfoldedProfile.defaultSiteMode
                 ),
-                showSpacesSidebar = boolOrNull(data["unfoldedSpacesSidebar"])
-                    ?: defaults.unfoldedProfile.showSpacesSidebar
+                showSpacesSidebar = unfoldedSpacesSidebar,
+                toolbarInSidebar = unfoldedSpacesSidebar &&
+                    (boolOrNull(data["unfoldedToolbarInSidebar"]) ?: false)
             ),
             searchEngine = parseEnum(stringOrNull(data["searchEngine"]), defaults.searchEngine),
             customSearchUrlTemplate = stringOrNull(data["customSearchUrlTemplate"])?.trim()
